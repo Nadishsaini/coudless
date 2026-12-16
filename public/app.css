@@ -1688,3 +1688,25 @@ body,
   .overview-value { font-size: 23px; }
   .overview-word { font-size: 15px; }
 }
+
+.header-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 9px; }
+.message-author { display: block; margin-bottom: 4px; color: var(--red); font-size: 10px; font-weight: 650; }
+.message-text { display: block; }
+.group-avatar-picker { display: flex; align-items: center; gap: 10px; }
+.group-avatar-preview { width: 42px; height: 42px; flex: 0 0 auto; }
+.group-picker-label,
+.group-member-picker legend { font-size: 10px; font-weight: 650; }
+.group-member-picker { display: grid; max-height: 230px; gap: 5px; overflow: auto; margin: 0; padding: 11px; border: 1px solid var(--line); border-radius: 8px; }
+.group-member-option { display: flex; min-width: 0; align-items: center; gap: 9px; padding: 8px; border-radius: 6px; cursor: pointer; }
+.group-member-option:hover { background: var(--surface-hover); }
+.group-member-option input { accent-color: var(--red); }
+.group-member-option > span { display: grid; min-width: 0; gap: 3px; }
+.group-member-option strong,
+.group-member-option small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-member-option strong { font-size: 10px; }
+.group-member-option small { color: var(--muted); font-size: 8px; }
+
+@media (max-width: 760px) {
+  .header-actions { gap: 6px; }
+  .header-actions .button { min-height: 35px; padding: 0 10px; font-size: 10px; }
+}

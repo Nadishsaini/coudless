@@ -9,9 +9,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Doto:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./app.css?v=cloud-cloud-only-4">
+    <link rel="stylesheet" href="./app.css?v=cloud-cloud-only-5">
     <script src="./supabase-config.js" defer></script>
-    <script src="./app.js?v=cloud-cloud-only-4" defer></script>
+    <script src="./app.js?v=cloud-cloud-only-5" defer></script>
   </head>
   <body>
     <div class="app-shell">
@@ -53,7 +53,10 @@
         <section class="view active" id="messages-view" aria-label="Messages">
           <div class="content-header">
             <div class="editorial-heading"><div class="eyebrow"><span class="section-pulse" aria-hidden="true"></span> PRIVATE COMMS <span class="eyebrow-divider">/</span> 001</div><h1>Messages<span class="title-period">.</span></h1><p class="subtitle">Your space. Your signal. Nothing extra.</p><div class="editorial-annotation"><span>PERSONAL NETWORK</span><span>ENCRYPTED CLOUD SYNC</span></div></div>
-            <button class="button button-primary" id="new-message" type="button"><span aria-hidden="true">＋</span> New message</button>
+            <div class="header-actions">
+              <button class="button button-outline" id="create-group" type="button"><span aria-hidden="true">＋</span> Create group chat</button>
+              <button class="button button-primary" id="new-message" type="button"><span aria-hidden="true">＋</span> New message</button>
+            </div>
           </div>
           <section class="overview-strip" aria-label="Your space at a glance">
             <article class="overview-card">
