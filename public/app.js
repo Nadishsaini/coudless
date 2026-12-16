@@ -1,4 +1,4 @@
-const APP_BUILD = "cloud-cloud-only-3";
+const APP_BUILD = "cloud-cloud-only-4";
 const MAX_MESSAGE_LENGTH = 10000;
 const MAX_PROFILE_BIO_LENGTH = 190;
 const MAX_AVATAR_DATA_LENGTH = 150000;
@@ -1315,10 +1315,17 @@ function renderConversations() {
     const time = document.createElement("time");
     time.textContent = message ? formatTime(message.timestamp) : "";
     top.append(title, time);
+    copy.append(top);
+    if (publicProfile && publicProfile.bio) {
+      const bio = document.createElement("span");
+      bio.className = "conversation-bio";
+      bio.textContent = publicProfile.bio;
+      copy.append(bio);
+    }
     const preview = document.createElement("span");
     preview.className = "conversation-preview";
     preview.textContent = message ? message.body : "Start a conversation";
-    copy.append(top, preview);
+    copy.append(preview);
     button.append(avatar, copy);
     button.addEventListener("click", () => selectConversation(contact.deviceId));
     list.append(button);
@@ -1430,9 +1437,18 @@ function renderContacts() {
     copy.className = "contact-copy";
     const name = document.createElement("strong");
     name.textContent = contactName(contact);
+    if (publicProfile && publicProfile.bio) {
+      const bio = document.createElement("span");
+      bio.className = "contact-bio";
+      bio.textContent = publicProfile.bio;
+      copy.append(name, bio);
+    } else {
+      copy.append(name);
+    }
     const id = document.createElement("span");
+    id.className = "contact-id";
     id.textContent = contact.deviceId;
-    copy.append(name, id);
+    copy.append(id);
     const actions = document.createElement("div");
     actions.className = "contact-actions";
     const messageButton = document.createElement("button");
@@ -2184,7 +2200,19 @@ function handleClick(event) {
   if (event.target.closest("#details-edit-name") && state.activeContactId) {
     openEditContactModal(state.activeContactId);
   }
-  if (event.target.closest("#search-toggle")) $("#search-wrap").classList.toggle("hidden");
+  if (event.target.closest("#search-toggle")) {
+    const searchWrap = $("#search-wrap");
+    const searchInput = $("#conversation-search");
+    const opening = searchWrap.classList.contains("hidden");
+    searchWrap.classList.toggle("hidden", !opening);
+    $("#search-toggle").setAttribute("aria-expanded", String(opening));
+    if (opening) {
+      searchInput.focus();
+    } else {
+      searchInput.value = "";
+      renderConversations();
+    }
+  }
 }
 
 async function initialize() {
