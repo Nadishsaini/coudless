@@ -163,6 +163,7 @@ h1 { margin-bottom: 6px; font-size: clamp(27px, 3vw, 35px); font-weight: 640; le
 .conversation-top { display: flex; align-items: center; justify-content: space-between; gap: 7px; }
 .conversation-top strong { overflow: hidden; font-size: 11px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-top time { flex: 0 0 auto; color: var(--subtle); font-size: 9px; }
+.conversation-bio { overflow: hidden; color: var(--subtle); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-preview { overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .search-wrap { padding: 9px 12px 0; }
 .search-wrap input { width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-soft); color: var(--text); font-size: 11px; }
@@ -242,6 +243,7 @@ h1 { margin-bottom: 6px; font-size: clamp(27px, 3vw, 35px); font-weight: 640; le
 .contact-copy { display: grid; min-width: 0; flex: 1; gap: 5px; }
 .contact-copy strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .contact-copy span { overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.contact-copy .contact-bio { color: var(--text); }
 .contact-actions { display: flex; align-items: center; gap: 16px; }
 .contact-actions .text-button { font-size: 10px; }
 .contacts-panel .panel-heading { min-height: 60px; }

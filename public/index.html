@@ -9,9 +9,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Doto:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./app.css?v=cloud-cloud-only-3">
+    <link rel="stylesheet" href="./app.css?v=cloud-cloud-only-4">
     <script src="./supabase-config.js" defer></script>
-    <script src="./app.js?v=cloud-cloud-only-3" defer></script>
+    <script src="./app.js?v=cloud-cloud-only-4" defer></script>
   </head>
   <body>
     <div class="app-shell">
@@ -83,7 +83,7 @@
           </section>
           <div class="message-layout" id="message-layout">
             <section class="conversation-panel panel" aria-label="Conversations">
-              <div class="panel-heading"><h2>Conversations</h2><button class="icon-button" id="search-toggle" type="button" aria-label="Search conversations">⌕</button></div>
+              <div class="panel-heading"><h2>Conversations</h2><button class="icon-button" id="search-toggle" type="button" aria-label="Search conversations" aria-expanded="false" aria-controls="search-wrap">⌕</button></div>
               <div class="search-wrap hidden" id="search-wrap"><input id="conversation-search" type="search" placeholder="Find a conversation" aria-label="Find a conversation"></div>
               <div class="conversation-list" id="conversation-list"><div class="empty-list"><span class="empty-glyph" aria-hidden="true">✳</span><strong>Your conversations will live here</strong><span>Add a contact to start a chat.</span><button class="text-button" type="button" data-action="add-contact">Add your first contact <span aria-hidden="true">→</span></button></div></div>
               <div class="list-footer"><span class="lock-small" aria-hidden="true">▣</span> Cloud history is encrypted before upload</div>
