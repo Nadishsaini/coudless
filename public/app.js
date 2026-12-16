@@ -636,6 +636,7 @@ function openEmailSignInModal(email = "") {
     eyebrow: "YOUR CLOUDLESS ACCOUNT",
     title: "Sign in with email.",
     intro: "Use the same email on each browser to access your synced Cloudless IDs and chats. We will email you a secure sign-in link.",
+    welcome: true,
     fields: [{
       id: "account-email",
       label: "Email address",
@@ -1222,10 +1223,12 @@ function switchView(view) {
   $("#page-title").textContent = view[0].toUpperCase() + view.slice(1);
 }
 
-function openModal({ eyebrow, title, intro, fields = [], buttons = [] }) {
+function openModal({ eyebrow, title, intro, fields = [], buttons = [], welcome = false }) {
   $("#modal-eyebrow").textContent = eyebrow;
   $("#modal-title").textContent = title;
   $("#modal-intro").textContent = intro;
+  $("#modal-welcome").classList.toggle("hidden", !welcome);
+  $(".modal").classList.toggle("modal-welcome-open", welcome);
   $("#modal-error").classList.add("hidden");
   const body = $("#modal-body");
   body.replaceChildren();
@@ -1264,7 +1267,7 @@ function openModal({ eyebrow, title, intro, fields = [], buttons = [] }) {
   }
   $("#modal-backdrop").classList.remove("hidden");
   const firstInput = body.querySelector("input, textarea");
-  if (firstInput) firstInput.focus();
+  if (firstInput && !welcome) firstInput.focus();
 }
 
 function closeModal() {
