@@ -9,9 +9,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Doto:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./app.css">
+    <link rel="stylesheet" href="./app.css?v=cloud-cloud-only-3">
     <script src="./supabase-config.js" defer></script>
-    <script src="./app.js?v=cloud-cloud-only-2" defer></script>
+    <script src="./app.js?v=cloud-cloud-only-3" defer></script>
   </head>
   <body>
     <div class="app-shell">
@@ -24,6 +24,7 @@
         <nav class="navigation" aria-label="Main navigation">
           <button class="nav-item active" type="button" data-view="messages"><span class="nav-icon" aria-hidden="true">◉</span> Messages <span class="nav-count" id="message-count">0</span></button>
           <button class="nav-item" type="button" data-view="contacts"><span class="nav-icon" aria-hidden="true">◎</span> Contacts</button>
+          <button class="nav-item" type="button" data-view="profile"><span class="nav-icon" aria-hidden="true">✳</span> Profile</button>
           <button class="nav-item" type="button" data-view="settings"><span class="nav-icon" aria-hidden="true">⚙</span> Settings</button>
         </nav>
         <div class="sidebar-bottom">
@@ -32,7 +33,7 @@
             <div><strong>Your cloud data is encrypted.</strong><p>Chats sync through Supabase; message content is encrypted in your browser.</p></div>
           </div>
           <div class="profile-mini">
-            <div class="avatar avatar-small" aria-hidden="true">C</div>
+            <div class="avatar avatar-small" id="sidebar-avatar" aria-hidden="true">C</div>
             <div class="profile-label"><strong id="sidebar-name">Connect your account</strong><span id="sidebar-id">Encrypted Supabase sync</span></div>
             <span class="online-dot" id="device-dot" aria-label="Device disconnected"></span>
           </div>
@@ -107,8 +108,9 @@
               <div class="avatar details-avatar" id="details-avatar" aria-hidden="true">?</div>
               <h2 class="details-name" id="details-name"></h2>
               <p class="details-id" id="details-id"></p>
+              <p class="details-bio" id="details-bio"></p>
               <div class="details-divider" aria-hidden="true"></div>
-              <p class="details-note">This contact and saved name are encrypted and synced with this Cloudless ID.</p>
+              <p class="details-note">Their public profile is visible to signed-in Cloudless users. Your saved name and chat history stay private.</p>
               <button class="button button-outline details-edit" id="details-edit-name" type="button">Edit saved name</button>
             </aside>
           </div>
@@ -117,6 +119,23 @@
         <section class="view" id="contacts-view" aria-label="Contacts">
           <div class="content-header"><div><div class="eyebrow">YOUR PEOPLE</div><h1>Contacts</h1><p class="subtitle">Connect directly by Cloudless ID. No phone number or email needed.</p></div><button class="button button-primary" id="add-contact" type="button">＋ Add contact</button></div>
           <section class="panel contacts-panel" aria-label="Your contacts"><div class="panel-heading"><h2>Your contacts <span class="heading-count" id="contacts-count">0</span></h2></div><div class="contacts-list" id="contacts-list"><div class="empty-contacts"><div class="empty-contact-icon" aria-hidden="true">◎</div><strong>It's better when we're connected.</strong><span>Add someone with their Cloudless ID.</span><button class="button button-outline" type="button" data-action="add-contact">Add a contact</button></div></div></section>
+        </section>
+
+        <section class="view" id="profile-view" aria-label="Profile">
+          <div class="content-header"><div><div class="eyebrow">YOUR PUBLIC PROFILE</div><h1>Profile</h1><p class="subtitle">Choose how other Cloudless users see you.</p></div></div>
+          <section class="panel profile-page">
+            <div class="profile-identity">
+              <div class="avatar profile-avatar" id="profile-avatar-preview" aria-hidden="true">?</div>
+              <div class="profile-identity-copy"><h2 id="profile-preview-name">Sign in to edit your profile</h2><p id="profile-preview-id">Your Cloudless ID will appear here.</p><span>Visible to signed-in Cloudless users.</span></div>
+              <div class="profile-image-actions"><button class="button button-outline" id="profile-avatar-select" type="button" disabled>Choose avatar</button><button class="text-button" id="profile-avatar-clear" type="button" disabled>Remove avatar</button><input class="hidden" id="profile-avatar-file" type="file" accept="image/png,image/jpeg,image/webp"></div>
+            </div>
+            <form class="profile-form" id="profile-form">
+              <label class="profile-field" for="profile-name"><span>Display name</span><input id="profile-name" type="text" maxlength="60" placeholder="How people know you" disabled required></label>
+              <label class="profile-field" for="profile-bio"><span>About me</span><textarea id="profile-bio" maxlength="190" rows="4" placeholder="A short bio (190 characters max)" disabled></textarea><small><span id="profile-bio-count">0</span>/190</small></label>
+              <p class="profile-privacy-note">Your bio and avatar are shared with signed-in Cloudless users. Your chats and private profile data remain encrypted.</p>
+              <button class="button button-primary" id="profile-save" type="submit" disabled>Save profile</button>
+            </form>
+          </section>
         </section>
 
         <section class="view" id="settings-view" aria-label="Settings">

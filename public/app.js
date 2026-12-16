@@ -1,5 +1,7 @@
-const APP_BUILD = "cloud-cloud-only-2";
+const APP_BUILD = "cloud-cloud-only-3";
 const MAX_MESSAGE_LENGTH = 10000;
+const MAX_PROFILE_BIO_LENGTH = 190;
+const MAX_AVATAR_DATA_LENGTH = 150000;
 const DEFAULT_DEMO_SUPABASE = {
   url: "https://kypcdlzvcwetqtlatsze.supabase.co",
   publishableKey: "sb_publishable_LSlIfh2lJkomSeB1XO9Fcw_9WVrPF8g"
@@ -23,6 +25,10 @@ const state = {
   cloudEnabled: false,
   authListener: null,
   profileChannel: null,
+  publicProfileChannel: null,
+  publicProfileSubscriptionKey: "",
+  publicProfiles: new Map(),
+  pendingAvatarData: "",
   profileLoadInFlight: false,
   cloudLastError: null,
   roomCode: null,
@@ -75,6 +81,35 @@ function emptyData() {
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+function isValidAvatarData(value) {
+  return typeof value === "string" &&
+    value.length <= MAX_AVATAR_DATA_LENGTH &&
+    /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value);
+}
+
+function normalizePublicProfile(row) {
+  return {
+    name: typeof row.public_name === "string" ? row.public_name.slice(0, 60) : "",
+    bio: typeof row.public_bio === "string" ? row.public_bio.slice(0, MAX_PROFILE_BIO_LENGTH) : "",
+    avatarData: isValidAvatarData(row.avatar_data) ? row.avatar_data : ""
+  };
+}
+
+function setAvatarElement(element, name, avatarData = "") {
+  element.replaceChildren();
+  if (isValidAvatarData(avatarData)) {
+    const image = document.createElement("img");
+    image.src = avatarData;
+    image.alt = "";
+    image.loading = "lazy";
+    element.append(image);
+    element.classList.add("has-image");
+    return;
+  }
+  element.classList.remove("has-image");
+  element.textContent = avatarLetter(name);
 }
 
 function toBase64(bytes) {
@@ -241,7 +276,16 @@ function newId() {
 
 function normalizeData(data) {
   const users = data && data.users && data.users.profile
-    ? { profile: data.users.profile }
+    ? {
+      profile: {
+        ...data.users.profile,
+        name: typeof data.users.profile.name === "string" ? data.users.profile.name.slice(0, 60) : "",
+        bio: typeof data.users.profile.bio === "string"
+          ? data.users.profile.bio.slice(0, MAX_PROFILE_BIO_LENGTH)
+          : "",
+        avatarData: isValidAvatarData(data.users.profile.avatarData) ? data.users.profile.avatarData : ""
+      }
+    }
     : null;
   const contacts = Array.isArray(data && data.contacts)
     ? data.contacts.map((contact) => contact && typeof contact === "object"
@@ -329,7 +373,14 @@ function createIdentity() {
   const deviceId = `CLD-${crypto.randomUUID().toUpperCase()}`;
   const createdAt = nowIso();
   return {
-    profile: { deviceId, name: "My Cloudless", createdAt, updatedAt: createdAt }
+    profile: {
+      deviceId,
+      name: "My Cloudless",
+      bio: "",
+      avatarData: "",
+      createdAt,
+      updatedAt: createdAt
+    }
   };
 }
 
@@ -369,6 +420,11 @@ async function stopCloudContext() {
     await state.cloudClient.removeChannel(state.profileChannel);
     state.profileChannel = null;
   }
+  if (state.publicProfileChannel && state.cloudClient) {
+    await state.cloudClient.removeChannel(state.publicProfileChannel);
+    state.publicProfileChannel = null;
+  }
+  state.publicProfileSubscriptionKey = "";
   state.roomConnecting = null;
   for (const channel of state.cloudEventChannels.values()) {
     if (state.cloudClient) await state.cloudClient.removeChannel(channel);
@@ -380,6 +436,8 @@ async function stopCloudContext() {
   state.cloudConnecting = null;
   state.cloudAttempts.clear();
   state.cloudMessagesInFlight.clear();
+  state.publicProfiles.clear();
+  state.pendingAvatarData = "";
   state.activeContactId = null;
   state.data = null;
   state.cloudProfile = null;
@@ -404,11 +462,13 @@ function setStorageStatus(message, connected) {
 function updateIdentityUI() {
   if (!state.data || !state.data.users) return;
   const { deviceId, name } = state.data.users.profile;
-  $("#sidebar-name").textContent = state.cloudProfile && state.cloudProfile.label || name || "My Cloudless";
+  $("#sidebar-name").textContent = name || state.cloudProfile && state.cloudProfile.label || "My Cloudless";
   $("#sidebar-id").textContent = deviceId;
+  setAvatarElement($("#sidebar-avatar"), name || deviceId, state.data.users.profile.avatarData);
   $("#settings-device-id").textContent = deviceId;
   $("#copy-device-id").disabled = false;
   $("#new-device-id").disabled = false;
+  renderProfileForm();
 }
 
 function setComposerEnabled(enabled) {
@@ -479,7 +539,9 @@ async function configureCloudClient() {
       renderAll();
       $("#sidebar-name").textContent = "Signed out";
       $("#sidebar-id").textContent = "Email sign-in required";
+      setAvatarElement($("#sidebar-avatar"), "C");
       $("#settings-device-id").textContent = "Sign in to load a Cloudless ID";
+      renderProfileForm();
       window.setTimeout(() => {
         stopCloudContext().then(openEmailSignInModal)
           .catch((error) => showToast(`Could not close the cloud profile: ${error.message}`));
@@ -767,6 +829,8 @@ async function finishCloudProfileSetup() {
   $("#device-dot").classList.add("connected");
   setComposerEnabled(true);
   await subscribeToCloudProfile();
+  await subscribeToPublicProfiles();
+  refreshPublicProfiles().catch((error) => showToast(`Could not load public profiles: ${error.message}`));
   startPolling();
   if (state.roomCode || savedRoomCode()) {
     try {
@@ -854,6 +918,57 @@ async function subscribeToCloudProfile() {
   state.profileChannel = channel;
 }
 
+async function subscribeToPublicProfiles() {
+  const identity = state.data && state.data.users && state.data.users.profile;
+  if (!identity || !state.cloudClient) return;
+  const deviceIds = [...new Set([identity.deviceId, state.activeContactId]
+    .filter((deviceId) => typeof deviceId === "string" && deviceId))].sort();
+  const subscriptionKey = deviceIds.join(",");
+  if (state.publicProfileChannel && subscriptionKey === state.publicProfileSubscriptionKey) return;
+  if (state.publicProfileChannel) {
+    await state.cloudClient.removeChannel(state.publicProfileChannel);
+    state.publicProfileChannel = null;
+  }
+  const channel = state.cloudClient.channel("public-cloudless-profiles");
+  for (const deviceId of deviceIds) {
+    channel.on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "device_public_keys",
+      filter: `device_id=eq.${deviceId}`
+    }, ({ new: row }) => {
+      if (!row || row.device_id !== deviceId) return;
+      state.publicProfiles.set(deviceId, normalizePublicProfile(row));
+      renderAll();
+    });
+  }
+  channel.subscribe((status, error) => {
+      if (["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(status)) {
+        showToast(`Public profile sync is unavailable: ${error && error.message || status}`);
+      }
+    });
+  state.publicProfileChannel = channel;
+  state.publicProfileSubscriptionKey = subscriptionKey;
+}
+
+async function refreshPublicProfiles(deviceIds = null) {
+  if (!state.cloudClient || !state.data) return;
+  const ids = [...new Set((deviceIds || conversationContacts().map((contact) => contact.deviceId))
+    .filter((deviceId) => typeof deviceId === "string" && deviceId))];
+  if (!ids.length) return;
+  await subscribeToPublicProfiles();
+  const { data, error } = await state.cloudClient
+    .from("device_public_keys")
+    .select("device_id,public_name,public_bio,avatar_data")
+    .in("device_id", ids);
+  if (error) throw new Error(`Could not load contact profiles: ${error.message}`);
+  for (const deviceId of ids) state.publicProfiles.set(deviceId, null);
+  for (const row of data || []) {
+    state.publicProfiles.set(row.device_id, normalizePublicProfile(row));
+  }
+  renderAll();
+}
+
 async function receiveCloudVaultUpdate(row) {
   if (!row || !state.cloudProfile || row.device_id !== state.cloudProfile.device_id ||
       Number(row.revision) <= Number(state.cloudProfile.revision)) return;
@@ -863,6 +978,7 @@ async function receiveCloudVaultUpdate(row) {
   state.data = merged;
   state.cloudProfile.revision = Number(row.revision);
   applyTheme(state.data.settings.theme === "light" ? "light" : "dark");
+  updateIdentityUI();
   renderAll();
   if (changed) await persistData();
 }
@@ -938,6 +1054,8 @@ async function connectToRoom(roomCode) {
       state.data.contacts.push(contact);
       persistData().then(() => {
         renderAll();
+        refreshPublicProfiles([contact.deviceId]).catch((error) =>
+          showToast(`Could not load this contact's profile: ${error.message}`));
         showToast(`${contact.name} joined the room.`);
       }).catch((error) => {
         state.data.contacts = state.data.contacts.filter((item) => item.deviceId !== contact.deviceId);
@@ -1103,7 +1221,9 @@ function showModalError(message) {
 }
 
 function contactName(contact) {
-  return contact.name || contact.deviceId;
+  const savedName = contact.name && contact.name !== contact.deviceId ? contact.name : "";
+  const publicProfile = state.publicProfiles.get(contact.deviceId);
+  return savedName || publicProfile && publicProfile.name || contact.name || contact.deviceId;
 }
 
 function messagesFor(deviceId) {
@@ -1126,14 +1246,40 @@ function avatarLetter(name) {
   return (name || "?").trim().charAt(0).toUpperCase() || "?";
 }
 
+function conversationContacts() {
+  if (!state.data) return [];
+  const conversations = new Map(
+    state.data.contacts
+      .filter((contact) => contact && typeof contact.deviceId === "string")
+      .map((contact) => [contact.deviceId, contact])
+  );
+  const ownDeviceId = state.data.users && state.data.users.profile.deviceId;
+  for (const message of state.data.messages) {
+    if (!message || typeof message !== "object") continue;
+    const deviceId = message.senderId === ownDeviceId
+      ? message.recipientId
+      : message.recipientId === ownDeviceId
+        ? message.senderId
+        : "";
+    if (deviceId && deviceId !== ownDeviceId && !conversations.has(deviceId)) {
+      conversations.set(deviceId, {
+        deviceId,
+        name: deviceId,
+        updatedAt: message.timestamp
+      });
+    }
+  }
+  return [...conversations.values()];
+}
+
 function renderConversations() {
   const list = $("#conversation-list");
   list.replaceChildren();
-  const contacts = state.data ? [...state.data.contacts].sort((a, b) => {
+  const contacts = conversationContacts().sort((a, b) => {
     const aTime = lastMessageFor(a.deviceId)?.timestamp || a.updatedAt || "";
     const bTime = lastMessageFor(b.deviceId)?.timestamp || b.updatedAt || "";
     return Date.parse(bTime) - Date.parse(aTime);
-  }) : [];
+  });
   $("#message-count").textContent = String(contacts.length);
   if (!contacts.length) {
     const empty = document.createElement("div");
@@ -1143,8 +1289,14 @@ function renderConversations() {
     return;
   }
   const query = $("#conversation-search").value.trim().toLowerCase();
-  const filtered = contacts.filter((contact) =>
-    contactName(contact).toLowerCase().includes(query) || contact.deviceId.toLowerCase().includes(query));
+  const filtered = contacts.filter((contact) => {
+    const searchable = [
+      contactName(contact),
+      contact.deviceId,
+      ...messagesFor(contact.deviceId).map((message) => message.body || "")
+    ].join("\n").toLowerCase();
+    return searchable.includes(query);
+  });
   for (const contact of filtered) {
     const message = lastMessageFor(contact.deviceId);
     const button = document.createElement("button");
@@ -1152,7 +1304,8 @@ function renderConversations() {
     button.type = "button";
     const avatar = document.createElement("span");
     avatar.className = "avatar";
-    avatar.textContent = avatarLetter(contactName(contact));
+    const publicProfile = state.publicProfiles.get(contact.deviceId);
+    setAvatarElement(avatar, contactName(contact), publicProfile && publicProfile.avatarData);
     const copy = document.createElement("span");
     copy.className = "conversation-copy";
     const top = document.createElement("span");
@@ -1179,13 +1332,13 @@ function renderConversations() {
 }
 
 function renderChat() {
-  const contact = state.data && state.data.contacts.find((item) => item.deviceId === state.activeContactId);
+  const contact = conversationContacts().find((item) => item.deviceId === state.activeContactId);
   $("#chat-empty").classList.toggle("hidden", !!contact);
   $("#chat-active").classList.toggle("hidden", !contact);
   $("#contact-details").classList.toggle("hidden", !contact || !state.detailsOpen);
   $("#message-layout").classList.toggle("details-open", !!contact && state.detailsOpen);
   $("#chat-info").setAttribute("aria-expanded", String(!!contact && state.detailsOpen));
-  $("#chat-empty-action").textContent = state.data && state.data.contacts.length
+  $("#chat-empty-action").textContent = conversationContacts().length
     ? "Open a conversation"
     : "Add a contact";
   if (!contact) {
@@ -1194,12 +1347,14 @@ function renderChat() {
     setComposerEnabled(!!state.data);
     return;
   }
-  $("#chat-avatar").textContent = avatarLetter(contactName(contact));
+  const publicProfile = state.publicProfiles.get(contact.deviceId);
+  setAvatarElement($("#chat-avatar"), contactName(contact), publicProfile && publicProfile.avatarData);
   $("#chat-name").textContent = contactName(contact);
   $("#chat-id").textContent = contact.deviceId;
-  $("#details-avatar").textContent = avatarLetter(contactName(contact));
+  setAvatarElement($("#details-avatar"), contactName(contact), publicProfile && publicProfile.avatarData);
   $("#details-name").textContent = contactName(contact);
   $("#details-id").textContent = contact.deviceId;
+  $("#details-bio").textContent = publicProfile && publicProfile.bio || "No bio shared.";
   const list = $("#messages");
   const conversationChanged = list.dataset.contactId !== contact.deviceId;
   const wasAtBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
@@ -1269,7 +1424,8 @@ function renderContacts() {
     row.className = "contact-row";
     const avatar = document.createElement("span");
     avatar.className = "avatar";
-    avatar.textContent = avatarLetter(contactName(contact));
+    const publicProfile = state.publicProfiles.get(contact.deviceId);
+    setAvatarElement(avatar, contactName(contact), publicProfile && publicProfile.avatarData);
     const copy = document.createElement("div");
     copy.className = "contact-copy";
     const name = document.createElement("strong");
@@ -1298,6 +1454,128 @@ function renderContacts() {
   }
 }
 
+function updateProfilePreview() {
+  const profile = state.data && state.data.users && state.data.users.profile;
+  if (!profile) {
+    $("#profile-preview-name").textContent = "Sign in to edit your profile";
+    $("#profile-preview-id").textContent = "Your Cloudless ID will appear here.";
+    $("#profile-bio-count").textContent = String($("#profile-bio").value.length);
+    setAvatarElement($("#profile-avatar-preview"), "?", "");
+    $("#profile-avatar-clear").disabled = true;
+    return;
+  }
+  const name = $("#profile-name").value.trim() || profile.name || "My Cloudless";
+  $("#profile-preview-name").textContent = name;
+  $("#profile-preview-id").textContent = profile.deviceId;
+  $("#profile-bio-count").textContent = String($("#profile-bio").value.length);
+  setAvatarElement($("#profile-avatar-preview"), name, state.pendingAvatarData);
+  $("#profile-avatar-clear").disabled = !profile || !state.pendingAvatarData;
+}
+
+function renderProfileForm() {
+  const profile = state.data && state.data.users && state.data.users.profile;
+  const enabled = !!profile && !!state.syncKey && state.cloudEnabled;
+  $("#profile-name").disabled = !enabled;
+  $("#profile-bio").disabled = !enabled;
+  $("#profile-avatar-select").disabled = !enabled;
+  $("#profile-save").disabled = !enabled;
+  if (!profile) {
+    state.pendingAvatarData = "";
+    $("#profile-name").value = "";
+    $("#profile-bio").value = "";
+    $("#profile-preview-name").textContent = "Sign in to edit your profile";
+    $("#profile-preview-id").textContent = "Your Cloudless ID will appear here.";
+  } else {
+    $("#profile-name").value = profile.name || "";
+    $("#profile-bio").value = profile.bio || "";
+    state.pendingAvatarData = profile.avatarData || "";
+  }
+  updateProfilePreview();
+}
+
+async function encodeProfileAvatar(file) {
+  if (!file || !["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+    throw new Error("Choose a JPEG, PNG, or WebP image.");
+  }
+  if (file.size > 5 * 1024 * 1024) throw new Error("Choose an image smaller than 5 MB.");
+  if (typeof createImageBitmap !== "function") {
+    throw new Error("This browser cannot resize profile images.");
+  }
+  const bitmap = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Could not prepare the profile image.");
+    for (const [size, quality] of [[320, 0.82], [256, 0.76], [192, 0.68]]) {
+      const scale = Math.min(1, size / Math.max(bitmap.width, bitmap.height));
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const avatarData = canvas.toDataURL("image/jpeg", quality);
+      if (avatarData.length <= MAX_AVATAR_DATA_LENGTH) return avatarData;
+    }
+    throw new Error("This image is too detailed to fit the profile size limit.");
+  } finally {
+    bitmap.close();
+  }
+}
+
+async function handleProfileAvatarChange(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  try {
+    state.pendingAvatarData = await encodeProfileAvatar(file);
+    updateProfilePreview();
+  } catch (error) {
+    showToast(`Could not use that avatar: ${error.message}`);
+  } finally {
+    event.target.value = "";
+  }
+}
+
+async function saveProfile(event) {
+  event.preventDefault();
+  const profile = state.data && state.data.users && state.data.users.profile;
+  if (!profile) return;
+  const name = $("#profile-name").value.trim();
+  const bio = $("#profile-bio").value.trim();
+  if (!name) {
+    showToast("Enter a display name.");
+    $("#profile-name").focus();
+    return;
+  }
+  if (bio.length > MAX_PROFILE_BIO_LENGTH) {
+    showToast(`Your bio must be ${MAX_PROFILE_BIO_LENGTH} characters or fewer.`);
+    return;
+  }
+  const previous = {
+    name: profile.name,
+    bio: profile.bio,
+    avatarData: profile.avatarData,
+    updatedAt: profile.updatedAt
+  };
+  profile.name = name;
+  profile.bio = bio;
+  profile.avatarData = state.pendingAvatarData;
+  profile.updatedAt = nowIso();
+  let vaultSaved = false;
+  try {
+    await persistData();
+    vaultSaved = true;
+    await registerCloudDevice();
+    updateIdentityUI();
+    renderAll();
+    showToast("Your profile is saved and shared.");
+  } catch (error) {
+    if (!vaultSaved) Object.assign(profile, previous);
+    updateIdentityUI();
+    showToast(vaultSaved
+      ? `Your encrypted profile was saved, but publishing it failed: ${error.message}`
+      : `Could not save your profile: ${error.message}`);
+  }
+}
+
 function renderAll() {
   renderConversations();
   renderChat();
@@ -1311,6 +1589,10 @@ function selectConversation(deviceId) {
   renderConversations();
   renderChat();
   $("#message-input").focus();
+  if (!state.publicProfiles.has(deviceId)) {
+    refreshPublicProfiles([deviceId]).catch((error) =>
+      showToast(`Could not load this contact's profile: ${error.message}`));
+  }
 }
 
 function closeContactDetails() {
@@ -1324,12 +1606,21 @@ function openContactDetailsModal(contact) {
   openModal({
     eyebrow: "CONTACT DETAILS",
     title: contactName(contact),
-    intro: "This contact and its saved name are encrypted and synced with this Cloudless ID.",
+    intro: "Their public profile is visible to signed-in Cloudless users. Your saved name and chat history stay private.",
     buttons: [
       { label: "Done", action: closeModal },
       { label: "Edit saved name", primary: true, action: () => openEditContactModal(contact.deviceId) }
     ]
   });
+  const publicProfile = state.publicProfiles.get(contact.deviceId);
+  const avatar = document.createElement("div");
+  avatar.className = "avatar details-avatar";
+  setAvatarElement(avatar, contactName(contact), publicProfile && publicProfile.avatarData);
+  $("#modal-body").append(avatar);
+  const bio = document.createElement("p");
+  bio.className = "profile-modal-bio";
+  bio.textContent = publicProfile && publicProfile.bio || "No bio shared.";
+  $("#modal-body").append(bio);
   const identity = document.createElement("div");
   identity.className = "identity-box";
   identity.textContent = contact.deviceId;
@@ -1422,6 +1713,8 @@ async function saveContactFromModal() {
     await persistData();
     closeModal();
     renderAll();
+    refreshPublicProfiles([id]).catch((error) =>
+      showToast(`Could not load this contact's profile: ${error.message}`));
     showToast("Contact added.");
   } catch (error) {
     if (state.data) state.data.contacts = previousContacts;
@@ -1442,7 +1735,7 @@ function createMessagePacket(contact, body) {
 async function sendMessage(event) {
   event.preventDefault();
   const body = $("#message-input").value.trim();
-  const contact = state.data && state.data.contacts.find((item) => item.deviceId === state.activeContactId);
+  const contact = conversationContacts().find((item) => item.deviceId === state.activeContactId);
   if (!body || !contact || !state.data) return;
   if (body.length > MAX_MESSAGE_LENGTH) {
     showToast(`Messages are limited to ${MAX_MESSAGE_LENGTH} characters.`);
@@ -1533,10 +1826,17 @@ async function registerCloudDevice() {
   const { error: keyError } = await state.cloudClient.from("device_public_keys").upsert({
     device_id: identity.deviceId,
     public_key: identity.publicKey,
-    public_name: identity.deviceId,
+    public_name: identity.name || identity.deviceId,
+    public_bio: identity.bio || "",
+    avatar_data: identity.avatarData || null,
     updated_at: nowIso()
   }, { onConflict: "device_id" });
   if (keyError) throw new Error(`Could not publish the ID's encryption key: ${keyError.message}`);
+  state.publicProfiles.set(identity.deviceId, normalizePublicProfile({
+    public_name: identity.name,
+    public_bio: identity.bio,
+    avatar_data: identity.avatarData
+  }));
 }
 
 async function acknowledgeQueuedCloudMessages(ids) {
@@ -1693,6 +1993,8 @@ async function receiveCloudMessage(packet) {
       throw error;
     }
     renderAll();
+    refreshPublicProfiles([packet.senderId]).catch((error) =>
+      showToast(`Could not load this contact's profile: ${error.message}`));
     showToast("New encrypted message received and synced.");
     await sendCloudAcknowledgement(packet);
     return true;
@@ -1844,26 +2146,32 @@ function handleClick(event) {
   }
   if (event.target.closest("#join-room")) openRoomModal(savedRoomCode());
   if (event.target.closest("#new-message")) {
-    if (!state.data || !state.data.contacts.length) {
+    const conversations = conversationContacts();
+    if (!state.data || !conversations.length) {
       if (!state.data) showToast("Sign in and unlock a Cloudless ID first.");
       else openAddContactModal();
       return;
     }
     switchView("messages");
-    if (!state.activeContactId) selectConversation(state.data.contacts[0].deviceId);
+    if (!state.activeContactId) selectConversation(conversations[0].deviceId);
     $("#message-input").focus();
   }
   if (event.target.closest("#chat-empty-action")) {
-    const firstContact = state.data && state.data.contacts[0];
+    const firstContact = conversationContacts()[0];
     if (firstContact) selectConversation(firstContact.deviceId);
     else openAddContactModal();
+  }
+  if (event.target.closest("#profile-avatar-select")) $("#profile-avatar-file").click();
+  if (event.target.closest("#profile-avatar-clear")) {
+    state.pendingAvatarData = "";
+    updateProfilePreview();
   }
   if (event.target.closest("#add-contact") || event.target.closest('[data-action="add-contact"]')) openAddContactModal();
   if (event.target.closest("#modal-close")) closeModal();
   if (event.target.closest("#copy-device-id")) copyDeviceId();
   if (event.target.closest("#new-device-id")) openNewIdentityModal();
   if (event.target.closest("#chat-info") && state.activeContactId) {
-    const contact = state.data.contacts.find((item) => item.deviceId === state.activeContactId);
+    const contact = conversationContacts().find((item) => item.deviceId === state.activeContactId);
     if (window.matchMedia("(max-width: 1200px)").matches) {
       openContactDetailsModal(contact);
     } else {
@@ -1883,6 +2191,10 @@ async function initialize() {
   applyTheme("dark");
   document.addEventListener("click", handleClick);
   $("#message-form").addEventListener("submit", sendMessage);
+  $("#profile-form").addEventListener("submit", saveProfile);
+  $("#profile-avatar-file").addEventListener("change", handleProfileAvatarChange);
+  $("#profile-name").addEventListener("input", updateProfilePreview);
+  $("#profile-bio").addEventListener("input", updateProfilePreview);
   $("#message-input").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
