@@ -1,4 +1,4 @@
-const APP_BUILD = "cloud-cloud-only-5";
+const APP_BUILD = "cloud-cloud-only-7";
 const MAX_MESSAGE_LENGTH = 10000;
 const MAX_MESSAGE_PACKET_LENGTH = 250000;
 const MAX_PROFILE_BIO_LENGTH = 190;
@@ -2481,7 +2481,7 @@ async function receiveGroupPacket(packet, payload) {
     !payload.body.trim() ||
     payload.body.length > MAX_MESSAGE_LENGTH ||
     !Number.isFinite(Date.parse(payload.timestamp)) ||
-    payload.timestamp !== packet.timestamp
+    Date.parse(payload.timestamp) !== Date.parse(packet.timestamp)
   ) {
     throw new Error("The encrypted group message is invalid or not addressed to a known group.");
   }
