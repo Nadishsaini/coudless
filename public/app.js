@@ -1,7 +1,11 @@
-const APP_BUILD = "cloud-cloud-only-4";
+const APP_BUILD = "cloud-cloud-only-5";
 const MAX_MESSAGE_LENGTH = 10000;
+const MAX_MESSAGE_PACKET_LENGTH = 250000;
 const MAX_PROFILE_BIO_LENGTH = 190;
 const MAX_AVATAR_DATA_LENGTH = 150000;
+const MAX_GROUP_MEMBERS = 100;
+const GROUP_PROTOCOL = "cloudless-group";
+const GROUP_PACKET_PREFIX = "CLOUDLESS_GROUP_V1:";
 const DEFAULT_DEMO_SUPABASE = {
   url: "https://kypcdlzvcwetqtlatsze.supabase.co",
   publishableKey: "sb_publishable_LSlIfh2lJkomSeB1XO9Fcw_9WVrPF8g"
@@ -13,6 +17,7 @@ const state = {
   cloudProfile: null,
   accountUserId: null,
   activeContactId: null,
+  activeGroupId: null,
   detailsOpen: false,
   activeView: "messages",
   pollTimer: null,
@@ -29,6 +34,7 @@ const state = {
   publicProfileSubscriptionKey: "",
   publicProfiles: new Map(),
   pendingAvatarData: "",
+  pendingGroupAvatarData: "",
   profileLoadInFlight: false,
   cloudLastError: null,
   roomCode: null,
@@ -74,6 +80,7 @@ function emptyData() {
   return {
     users: null,
     contacts: [],
+    groups: [],
     messages: [],
     settings: { theme: "dark", updatedAt: new Date(0).toISOString() }
   };
@@ -87,6 +94,10 @@ function isValidAvatarData(value) {
   return typeof value === "string" &&
     value.length <= MAX_AVATAR_DATA_LENGTH &&
     /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value);
+}
+
+function isValidDeviceId(value) {
+  return typeof value === "string" && /^CLD-[A-Z0-9-]{4,80}$/i.test(value);
 }
 
 function normalizePublicProfile(row) {
@@ -162,17 +173,30 @@ async function decryptCloudData(row, key) {
   return data;
 }
 
-async function encryptMessageForDevice(packet) {
-  const { data: recipient, error } = await state.cloudClient
+async function fetchRecipientPublicKeys(deviceIds) {
+  const ids = [...new Set(deviceIds)];
+  if (!ids.length) return new Map();
+  const { data, error } = await state.cloudClient
     .from("device_public_keys")
-    .select("public_key")
-    .eq("device_id", packet.recipientId)
-    .maybeSingle();
-  if (error) throw new Error(`Could not find the recipient's encryption key: ${error.message}`);
-  if (!recipient) throw new Error("That Cloudless ID has not registered an encryption key yet.");
+    .select("device_id,public_key")
+    .in("device_id", ids);
+  if (error) throw new Error(`Could not load recipient encryption keys: ${error.message}`);
+  const keys = new Map((data || []).map((row) => [row.device_id, row.public_key]));
+  const missing = ids.filter((deviceId) => !keys.has(deviceId));
+  if (missing.length) {
+    throw new Error(`These Cloudless IDs have not registered encryption keys: ${missing.join(", ")}`);
+  }
+  return keys;
+}
+
+async function encryptMessageForDevice(packet, recipientPublicKey = null) {
+  if (!recipientPublicKey) {
+    const keys = await fetchRecipientPublicKeys([packet.recipientId]);
+    recipientPublicKey = keys.get(packet.recipientId);
+  }
   const recipientKey = await crypto.subtle.importKey(
     "jwk",
-    recipient.public_key,
+    recipientPublicKey,
     { name: "ECDH", namedCurve: "P-256" },
     false,
     []
@@ -292,6 +316,29 @@ function normalizeData(data) {
       ? { deviceId: contact.deviceId, name: contact.name, updatedAt: contact.updatedAt }
       : contact)
     : [];
+  const groups = Array.isArray(data && data.groups)
+    ? data.groups
+      .filter((group) => group && typeof group === "object")
+      .map((group) => ({
+        id: typeof group.id === "string" ? group.id : "",
+        name: typeof group.name === "string" ? group.name.trim().slice(0, 60) : "",
+        avatarData: isValidAvatarData(group.avatarData) ? group.avatarData : "",
+        memberIds: Array.isArray(group.memberIds)
+          ? [...new Set(group.memberIds.filter(isValidDeviceId))]
+          : [],
+        createdBy: group.createdBy,
+        createdAt: group.createdAt,
+        updatedAt: group.updatedAt
+      }))
+      .filter((group) =>
+        group.id &&
+        group.name &&
+        group.memberIds.length >= 3 &&
+        group.memberIds.length <= MAX_GROUP_MEMBERS &&
+        isValidDeviceId(group.createdBy) &&
+        group.memberIds.includes(group.createdBy) &&
+        users && group.memberIds.includes(users.profile.deviceId))
+    : [];
   const messages = Array.isArray(data && data.messages)
     ? data.messages.map((message) => {
       if (!message || !message.packet) return message;
@@ -311,6 +358,7 @@ function normalizeData(data) {
   return {
     users,
     contacts,
+    groups,
     messages: chronologicalMessages(messages),
     settings: data && data.settings && typeof data.settings === "object"
       ? data.settings
@@ -345,6 +393,7 @@ function mergeData(primary, secondary) {
   return {
     users,
     contacts: latestRecords(left.contacts, right.contacts, "deviceId"),
+    groups: latestRecords(left.groups, right.groups, "id"),
     messages: latestRecords(left.messages, right.messages, "id"),
     settings
   };
@@ -438,7 +487,9 @@ async function stopCloudContext() {
   state.cloudMessagesInFlight.clear();
   state.publicProfiles.clear();
   state.pendingAvatarData = "";
+  state.pendingGroupAvatarData = "";
   state.activeContactId = null;
+  state.activeGroupId = null;
   state.data = null;
   state.cloudProfile = null;
   state.syncKey = null;
@@ -472,7 +523,8 @@ function updateIdentityUI() {
 }
 
 function setComposerEnabled(enabled) {
-  const canSend = enabled && !!state.data && !!state.syncKey && !!state.activeContactId &&
+  const hasConversation = !!state.activeContactId || !!state.activeGroupId;
+  const canSend = enabled && !!state.data && !!state.syncKey && hasConversation &&
     state.cloudEnabled && navigator.onLine;
   $("#message-input").disabled = !canSend;
   $("#message-form button").disabled = !canSend;
@@ -480,8 +532,8 @@ function setComposerEnabled(enabled) {
     ? "Sign in to load an encrypted cloud profile."
     : !state.syncKey
     ? "Unlock a cloud profile to send messages."
-    : !state.activeContactId
-      ? "Choose a contact to start messaging."
+    : !hasConversation
+      ? "Choose a conversation to start messaging."
       : !navigator.onLine
         ? "Connect to the internet to send and sync chats."
         : "Encrypted messages and chat history sync through Supabase.";
@@ -533,6 +585,8 @@ async function configureCloudClient() {
     if (event === "SIGNED_OUT") {
       state.accountUserId = null;
       state.data = null;
+      state.activeContactId = null;
+      state.activeGroupId = null;
       state.syncKey = null;
       state.cloudProfile = null;
       setComposerEnabled(false);
@@ -799,6 +853,7 @@ async function activateCloudProfile(profile, key, data) {
   state.cloudProfile = { ...profile };
   state.cloudProfile.revision = Number(profile.revision) || 0;
   state.activeContactId = null;
+  state.activeGroupId = null;
   state.cloudAttempts.clear();
   state.cloudMessagesInFlight.clear();
   const identity = state.data.users.profile;
@@ -921,7 +976,8 @@ async function subscribeToCloudProfile() {
 async function subscribeToPublicProfiles() {
   const identity = state.data && state.data.users && state.data.users.profile;
   if (!identity || !state.cloudClient) return;
-  const deviceIds = [...new Set([identity.deviceId, state.activeContactId]
+  const activeGroup = state.data.groups.find((group) => group.id === state.activeGroupId);
+  const deviceIds = [...new Set([identity.deviceId, state.activeContactId, ...(activeGroup ? activeGroup.memberIds : [])]
     .filter((deviceId) => typeof deviceId === "string" && deviceId))].sort();
   const subscriptionKey = deviceIds.join(",");
   if (state.publicProfileChannel && subscriptionKey === state.publicProfileSubscriptionKey) return;
@@ -1213,6 +1269,7 @@ function openModal({ eyebrow, title, intro, fields = [], buttons = [] }) {
 
 function closeModal() {
   $("#modal-backdrop").classList.add("hidden");
+  state.pendingGroupAvatarData = "";
 }
 
 function showModalError(message) {
@@ -1228,12 +1285,41 @@ function contactName(contact) {
 
 function messagesFor(deviceId) {
   return state.data.messages
-    .filter((message) => message.senderId === deviceId || message.recipientId === deviceId)
+    .filter((message) =>
+      !message.groupId &&
+      message.kind !== "group_invite" &&
+      (message.senderId === deviceId || message.recipientId === deviceId))
     .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
 }
 
 function lastMessageFor(deviceId) {
   return messagesFor(deviceId).at(-1);
+}
+
+function messagesForGroup(groupId) {
+  const grouped = new Map();
+  for (const message of state.data.messages) {
+    if (message.groupId !== groupId || message.kind !== "group_message") continue;
+    const key = message.groupMessageId || message.id;
+    const records = grouped.get(key) || [];
+    records.push(message);
+    grouped.set(key, records);
+  }
+  const ownDeviceId = state.data.users.profile.deviceId;
+  return [...grouped.values()].map((records) => {
+    const message = { ...records[0] };
+    if (message.senderId === ownDeviceId && records.length > 1) {
+      message.status = records.every((record) => record.status === "sent") ? "sent" : "queued";
+      message.deliveryStatus = records.every((record) => record.deliveryStatus === "delivered")
+        ? "delivered"
+        : "pending";
+    }
+    return message;
+  }).sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+}
+
+function lastMessageForGroup(groupId) {
+  return messagesForGroup(groupId).at(-1);
 }
 
 function formatTime(value) {
@@ -1255,7 +1341,7 @@ function conversationContacts() {
   );
   const ownDeviceId = state.data.users && state.data.users.profile.deviceId;
   for (const message of state.data.messages) {
-    if (!message || typeof message !== "object") continue;
+    if (!message || typeof message !== "object" || message.groupId || message.kind === "group_invite") continue;
     const deviceId = message.senderId === ownDeviceId
       ? message.recipientId
       : message.recipientId === ownDeviceId
@@ -1272,16 +1358,33 @@ function conversationContacts() {
   return [...conversations.values()];
 }
 
+function displayMemberName(deviceId) {
+  if (state.data && state.data.users.profile.deviceId === deviceId) return "You";
+  const contact = state.data && state.data.contacts.find((item) => item.deviceId === deviceId);
+  return contactName(contact || { deviceId, name: deviceId });
+}
+
+function conversationEntries() {
+  if (!state.data) return [];
+  const entries = [
+    ...conversationContacts().map((contact) => ({ type: "direct", id: contact.deviceId, contact })),
+    ...state.data.groups.map((group) => ({ type: "group", id: group.id, group }))
+  ];
+  return entries.sort((a, b) => {
+    const aMessage = a.type === "group" ? lastMessageForGroup(a.id) : lastMessageFor(a.id);
+    const bMessage = b.type === "group" ? lastMessageForGroup(b.id) : lastMessageFor(b.id);
+    const aTime = aMessage && aMessage.timestamp || (a.type === "group" ? a.group.updatedAt : a.contact.updatedAt) || "";
+    const bTime = bMessage && bMessage.timestamp || (b.type === "group" ? b.group.updatedAt : b.contact.updatedAt) || "";
+    return Date.parse(bTime) - Date.parse(aTime);
+  });
+}
+
 function renderConversations() {
   const list = $("#conversation-list");
   list.replaceChildren();
-  const contacts = conversationContacts().sort((a, b) => {
-    const aTime = lastMessageFor(a.deviceId)?.timestamp || a.updatedAt || "";
-    const bTime = lastMessageFor(b.deviceId)?.timestamp || b.updatedAt || "";
-    return Date.parse(bTime) - Date.parse(aTime);
-  });
-  $("#message-count").textContent = String(contacts.length);
-  if (!contacts.length) {
+  const conversations = conversationEntries();
+  $("#message-count").textContent = String(conversations.length);
+  if (!conversations.length) {
     const empty = document.createElement("div");
     empty.className = "empty-list";
     empty.innerHTML = '<span class="empty-glyph">✳</span><strong>Your conversations will live here</strong><span>Add a contact to start a chat.</span><button class="text-button" data-action="add-contact">Add your first contact <span>→</span></button>';
@@ -1289,34 +1392,52 @@ function renderConversations() {
     return;
   }
   const query = $("#conversation-search").value.trim().toLowerCase();
-  const filtered = contacts.filter((contact) => {
+  const filtered = conversations.filter((entry) => {
+    const isGroup = entry.type === "group";
+    const name = isGroup ? entry.group.name : contactName(entry.contact);
+    const deviceIds = isGroup ? entry.group.memberIds : [entry.contact.deviceId];
+    const messages = isGroup ? messagesForGroup(entry.id) : messagesFor(entry.id);
     const searchable = [
-      contactName(contact),
-      contact.deviceId,
-      ...messagesFor(contact.deviceId).map((message) => message.body || "")
+      name,
+      ...deviceIds,
+      ...(isGroup ? deviceIds.map(displayMemberName) : []),
+      ...messages.map((message) => message.body || "")
     ].join("\n").toLowerCase();
     return searchable.includes(query);
   });
-  for (const contact of filtered) {
-    const message = lastMessageFor(contact.deviceId);
+  for (const entry of filtered) {
+    const isGroup = entry.type === "group";
+    const name = isGroup ? entry.group.name : contactName(entry.contact);
+    const message = isGroup ? lastMessageForGroup(entry.id) : lastMessageFor(entry.id);
     const button = document.createElement("button");
-    button.className = `conversation-item${state.activeContactId === contact.deviceId ? " selected" : ""}`;
+    button.className = `conversation-item${(isGroup
+      ? state.activeGroupId === entry.id
+      : state.activeContactId === entry.id) ? " selected" : ""}`;
     button.type = "button";
     const avatar = document.createElement("span");
     avatar.className = "avatar";
-    const publicProfile = state.publicProfiles.get(contact.deviceId);
-    setAvatarElement(avatar, contactName(contact), publicProfile && publicProfile.avatarData);
+    const publicProfile = isGroup ? null : state.publicProfiles.get(entry.id);
+    setAvatarElement(
+      avatar,
+      name,
+      isGroup ? entry.group.avatarData : publicProfile && publicProfile.avatarData
+    );
     const copy = document.createElement("span");
     copy.className = "conversation-copy";
     const top = document.createElement("span");
     top.className = "conversation-top";
     const title = document.createElement("strong");
-    title.textContent = contactName(contact);
+    title.textContent = name;
     const time = document.createElement("time");
     time.textContent = message ? formatTime(message.timestamp) : "";
     top.append(title, time);
     copy.append(top);
-    if (publicProfile && publicProfile.bio) {
+    if (isGroup) {
+      const members = document.createElement("span");
+      members.className = "conversation-bio";
+      members.textContent = `${entry.group.memberIds.length} members`;
+      copy.append(members);
+    } else if (publicProfile && publicProfile.bio) {
       const bio = document.createElement("span");
       bio.className = "conversation-bio";
       bio.textContent = publicProfile.bio;
@@ -1324,10 +1445,13 @@ function renderConversations() {
     }
     const preview = document.createElement("span");
     preview.className = "conversation-preview";
-    preview.textContent = message ? message.body : "Start a conversation";
+    preview.textContent = message
+      ? `${isGroup ? `${displayMemberName(message.senderId)}: ` : ""}${message.body}`
+      : isGroup ? "Start a group conversation" : "Start a conversation";
     copy.append(preview);
     button.append(avatar, copy);
-    button.addEventListener("click", () => selectConversation(contact.deviceId));
+    button.addEventListener("click", () =>
+      isGroup ? selectGroup(entry.id) : selectConversation(entry.id));
     list.append(button);
   }
   if (!filtered.length) {
@@ -1339,36 +1463,50 @@ function renderConversations() {
 }
 
 function renderChat() {
-  const contact = conversationContacts().find((item) => item.deviceId === state.activeContactId);
-  $("#chat-empty").classList.toggle("hidden", !!contact);
-  $("#chat-active").classList.toggle("hidden", !contact);
+  const group = state.data && state.data.groups.find((item) => item.id === state.activeGroupId);
+  if (state.activeGroupId && !group) state.activeGroupId = null;
+  const contact = group
+    ? null
+    : conversationContacts().find((item) => item.deviceId === state.activeContactId);
+  const active = !!group || !!contact;
+  $("#chat-empty").classList.toggle("hidden", active);
+  $("#chat-active").classList.toggle("hidden", !active);
   $("#contact-details").classList.toggle("hidden", !contact || !state.detailsOpen);
   $("#message-layout").classList.toggle("details-open", !!contact && state.detailsOpen);
   $("#chat-info").setAttribute("aria-expanded", String(!!contact && state.detailsOpen));
-  $("#chat-empty-action").textContent = conversationContacts().length
+  $("#chat-info").setAttribute("aria-label", group ? "Group details" : "Contact details");
+  $("#chat-empty-action").textContent = conversationEntries().length
     ? "Open a conversation"
     : "Add a contact";
-  if (!contact) {
+  if (!active) {
     state.detailsOpen = false;
     $("#message-layout").classList.remove("details-open");
     setComposerEnabled(!!state.data);
     return;
   }
-  const publicProfile = state.publicProfiles.get(contact.deviceId);
-  setAvatarElement($("#chat-avatar"), contactName(contact), publicProfile && publicProfile.avatarData);
-  $("#chat-name").textContent = contactName(contact);
-  $("#chat-id").textContent = contact.deviceId;
-  setAvatarElement($("#details-avatar"), contactName(contact), publicProfile && publicProfile.avatarData);
-  $("#details-name").textContent = contactName(contact);
-  $("#details-id").textContent = contact.deviceId;
-  $("#details-bio").textContent = publicProfile && publicProfile.bio || "No bio shared.";
+  if (group) {
+    state.detailsOpen = false;
+    setAvatarElement($("#chat-avatar"), group.name, group.avatarData);
+    $("#chat-name").textContent = group.name;
+    $("#chat-id").textContent = `${group.memberIds.length} members`;
+  } else {
+    const publicProfile = state.publicProfiles.get(contact.deviceId);
+    setAvatarElement($("#chat-avatar"), contactName(contact), publicProfile && publicProfile.avatarData);
+    $("#chat-name").textContent = contactName(contact);
+    $("#chat-id").textContent = contact.deviceId;
+    setAvatarElement($("#details-avatar"), contactName(contact), publicProfile && publicProfile.avatarData);
+    $("#details-name").textContent = contactName(contact);
+    $("#details-id").textContent = contact.deviceId;
+    $("#details-bio").textContent = publicProfile && publicProfile.bio || "No bio shared.";
+  }
   const list = $("#messages");
-  const conversationChanged = list.dataset.contactId !== contact.deviceId;
+  const conversationKey = group ? `group:${group.id}` : `contact:${contact.deviceId}`;
+  const conversationChanged = list.dataset.conversationKey !== conversationKey;
   const wasAtBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
   const previousScrollTop = list.scrollTop;
-  list.dataset.contactId = contact.deviceId;
+  list.dataset.conversationKey = conversationKey;
   list.replaceChildren();
-  const messages = messagesFor(contact.deviceId);
+  const messages = group ? messagesForGroup(group.id) : messagesFor(contact.deviceId);
   let previousDate = "";
   for (let index = 0; index < messages.length; index += 1) {
     const message = messages[index];
@@ -1389,7 +1527,17 @@ function renderChat() {
     row.className = `message-row${mine ? " mine" : ""}${continuesPrevious ? " group-continuation" : ""}`;
     const bubble = document.createElement("div");
     bubble.className = "message-bubble";
-    bubble.textContent = message.body;
+    if (group && !mine) {
+      const author = document.createElement("span");
+      author.className = "message-author";
+      author.textContent = displayMemberName(message.senderId);
+      const content = document.createElement("span");
+      content.className = "message-text";
+      content.textContent = message.body;
+      bubble.append(author, content);
+    } else {
+      bubble.textContent = message.body;
+    }
     const meta = document.createElement("div");
     meta.className = "message-meta";
     const time = document.createElement("time");
@@ -1597,11 +1745,18 @@ function renderAll() {
   renderChat();
   renderContacts();
   $("#overview-contact-count").textContent = String(state.data ? state.data.contacts.length : 0);
-  $("#overview-message-count").textContent = String(state.data ? state.data.messages.length : 0);
+  const logicalMessages = new Set((state.data ? state.data.messages : [])
+    .filter((message) => message && message.kind !== "group_invite")
+    .map((message) => message.groupId
+      ? `group:${message.groupId}:${message.groupMessageId || message.id}`
+      : `direct:${message.id}`));
+  $("#overview-message-count").textContent = String(logicalMessages.size);
 }
 
 function selectConversation(deviceId) {
   state.activeContactId = deviceId;
+  state.activeGroupId = null;
+  state.detailsOpen = false;
   renderConversations();
   renderChat();
   $("#message-input").focus();
@@ -1609,6 +1764,50 @@ function selectConversation(deviceId) {
     refreshPublicProfiles([deviceId]).catch((error) =>
       showToast(`Could not load this contact's profile: ${error.message}`));
   }
+}
+
+function selectGroup(groupId) {
+  const group = state.data && state.data.groups.find((item) => item.id === groupId);
+  if (!group) return;
+  state.activeGroupId = groupId;
+  state.activeContactId = null;
+  state.detailsOpen = false;
+  renderConversations();
+  renderChat();
+  $("#message-input").focus();
+  refreshPublicProfiles(group.memberIds.filter((deviceId) => deviceId !== state.data.users.profile.deviceId))
+    .catch((error) => showToast(`Could not load group member profiles: ${error.message}`));
+}
+
+function openGroupDetailsModal(group) {
+  openModal({
+    eyebrow: "GROUP CHAT",
+    title: group.name,
+    intro: `Fixed membership · ${group.memberIds.length} members`,
+    buttons: [{ label: "Done", primary: true, action: closeModal }]
+  });
+  const avatar = document.createElement("div");
+  avatar.className = "avatar details-avatar";
+  setAvatarElement(avatar, group.name, group.avatarData);
+  $("#modal-body").append(avatar);
+  const members = document.createElement("div");
+  members.className = "group-member-picker";
+  const heading = document.createElement("strong");
+  heading.textContent = "Members";
+  members.append(heading);
+  for (const deviceId of group.memberIds) {
+    const row = document.createElement("div");
+    row.className = "group-member-option";
+    const copy = document.createElement("span");
+    const name = document.createElement("strong");
+    name.textContent = displayMemberName(deviceId);
+    const id = document.createElement("small");
+    id.textContent = deviceId;
+    copy.append(name, id);
+    row.append(copy);
+    members.append(row);
+  }
+  $("#modal-body").append(members);
 }
 
 function closeContactDetails() {
@@ -1661,6 +1860,204 @@ function openAddContactModal() {
       { label: "Add contact", primary: true, action: saveContactFromModal }
     ]
   });
+}
+
+function updateGroupAvatarPreview() {
+  const preview = $("#group-avatar-preview");
+  if (!preview) return;
+  setAvatarElement(preview, $("#group-name-input").value.trim() || "Group", state.pendingGroupAvatarData);
+}
+
+async function handleGroupAvatarChange(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  try {
+    state.pendingGroupAvatarData = await encodeProfileAvatar(file);
+    updateGroupAvatarPreview();
+  } catch (error) {
+    showModalError(`Could not use that group avatar: ${error.message}`);
+  } finally {
+    event.target.value = "";
+  }
+}
+
+function openCreateGroupModal() {
+  if (!state.data || !state.syncKey) {
+    showToast("Sign in and unlock a Cloudless ID first.");
+    return;
+  }
+  const contacts = state.data.contacts.filter((contact) =>
+    contact && isValidDeviceId(contact.deviceId) &&
+    contact.deviceId !== state.data.users.profile.deviceId);
+  if (contacts.length < 2) {
+    showToast("Add at least two contacts before creating a group.");
+    return;
+  }
+  state.pendingGroupAvatarData = "";
+  openModal({
+    eyebrow: "YOUR GROUP",
+    title: "Create a group chat.",
+    intro: `Choose at least two contacts. Group membership is fixed after creation, with up to ${MAX_GROUP_MEMBERS} people total.`,
+    fields: [{
+      id: "group-name-input",
+      label: "Group name",
+      placeholder: "A name for this group",
+      maxLength: 60
+    }],
+    buttons: [
+      { label: "Cancel", action: closeModal },
+      { label: "Create group", primary: true, action: saveGroupFromModal }
+    ]
+  });
+
+  const avatarField = document.createElement("div");
+  avatarField.className = "form-field";
+  const avatarLabel = document.createElement("span");
+  avatarLabel.className = "group-picker-label";
+  avatarLabel.textContent = "Group avatar (optional)";
+  const avatarPicker = document.createElement("div");
+  avatarPicker.className = "group-avatar-picker";
+  const preview = document.createElement("span");
+  preview.id = "group-avatar-preview";
+  preview.className = "avatar group-avatar-preview";
+  setAvatarElement(preview, "Group");
+  const file = document.createElement("input");
+  file.id = "group-avatar-file";
+  file.className = "hidden";
+  file.type = "file";
+  file.accept = "image/jpeg,image/png,image/webp";
+  file.addEventListener("change", handleGroupAvatarChange);
+  const selectAvatar = document.createElement("button");
+  selectAvatar.className = "button button-outline";
+  selectAvatar.type = "button";
+  selectAvatar.textContent = "Choose image";
+  selectAvatar.addEventListener("click", () => file.click());
+  const clearAvatar = document.createElement("button");
+  clearAvatar.className = "text-button";
+  clearAvatar.type = "button";
+  clearAvatar.textContent = "Remove";
+  clearAvatar.addEventListener("click", () => {
+    state.pendingGroupAvatarData = "";
+    updateGroupAvatarPreview();
+  });
+  avatarPicker.append(preview, selectAvatar, clearAvatar, file);
+  avatarField.append(avatarLabel, avatarPicker);
+  $("#modal-body").append(avatarField);
+
+  const memberField = document.createElement("fieldset");
+  memberField.className = "group-member-picker";
+  const legend = document.createElement("legend");
+  legend.textContent = `Select members (2–${MAX_GROUP_MEMBERS - 1})`;
+  memberField.append(legend);
+  contacts.forEach((contact, index) => {
+    const label = document.createElement("label");
+    label.className = "group-member-option";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.name = "group-member";
+    checkbox.value = contact.deviceId;
+    checkbox.addEventListener("change", () => {
+      const selected = memberField.querySelectorAll('input[name="group-member"]:checked').length;
+      if (selected > MAX_GROUP_MEMBERS - 1) {
+        checkbox.checked = false;
+        showModalError(`A group can have at most ${MAX_GROUP_MEMBERS} members, including you.`);
+      }
+    });
+    const copy = document.createElement("span");
+    const name = document.createElement("strong");
+    name.textContent = contactName(contact);
+    const id = document.createElement("small");
+    id.textContent = contact.deviceId;
+    copy.append(name, id);
+    label.append(checkbox, copy);
+    label.htmlFor = `group-member-${index}`;
+    checkbox.id = label.htmlFor;
+    memberField.append(label);
+  });
+  $("#modal-body").append(memberField);
+  $("#group-name-input").addEventListener("input", updateGroupAvatarPreview);
+}
+
+async function saveGroupFromModal() {
+  if (!state.data || !state.syncKey) {
+    showModalError("Unlock your Cloudless ID before creating a group.");
+    return;
+  }
+  const name = $("#group-name-input").value.trim();
+  const selectedIds = [...$("#modal-body").querySelectorAll('input[name="group-member"]:checked')]
+    .map((input) => input.value);
+  const ownDeviceId = state.data.users.profile.deviceId;
+  const memberIds = [...new Set([ownDeviceId, ...selectedIds])];
+  if (!name) {
+    showModalError("Enter a group name.");
+    return;
+  }
+  if (memberIds.length < 3) {
+    showModalError("Select at least two contacts so the group has three or more members.");
+    return;
+  }
+  if (memberIds.length > MAX_GROUP_MEMBERS || memberIds.some((id) => !isValidDeviceId(id))) {
+    showModalError(`A group must have valid Cloudless IDs and no more than ${MAX_GROUP_MEMBERS} members.`);
+    return;
+  }
+  try {
+    const recipientIds = memberIds.filter((id) => id !== ownDeviceId);
+    const keys = await fetchRecipientPublicKeys(recipientIds);
+    const createdAt = nowIso();
+    const group = {
+      id: newId(),
+      name: name.slice(0, 60),
+      avatarData: state.pendingGroupAvatarData,
+      memberIds,
+      createdBy: ownDeviceId,
+      createdAt,
+      updatedAt: createdAt
+    };
+    const invitation = `${GROUP_PACKET_PREFIX}${JSON.stringify({
+      protocol: GROUP_PROTOCOL,
+      type: "group_invite",
+      group
+    })}`;
+    const outboxRecords = await Promise.all(recipientIds.map(async (recipientId) => {
+      const packet = createMessagePacket({ deviceId: recipientId }, invitation);
+      packet.body = await encryptMessageForDevice(packet, keys.get(recipientId));
+      if (packet.body.length > MAX_MESSAGE_PACKET_LENGTH) {
+        throw new Error("The encrypted group invitation exceeds the delivery size limit.");
+      }
+      return {
+        id: packet.id,
+        senderId: packet.senderId,
+        recipientId: packet.recipientId,
+        timestamp: packet.timestamp,
+        updatedAt: packet.timestamp,
+        body: "[Group invitation]",
+        kind: "group_invite",
+        groupId: group.id,
+        status: "queued",
+        deliveryStatus: "pending",
+        packet
+      };
+    }));
+
+    const previousGroups = state.data.groups;
+    const previousMessages = state.data.messages;
+    state.data.groups = [...previousGroups, group];
+    state.data.messages = [...previousMessages, ...outboxRecords];
+    try {
+      await persistData();
+    } catch (error) {
+      state.data.groups = previousGroups;
+      state.data.messages = previousMessages;
+      throw error;
+    }
+    closeModal();
+    selectGroup(group.id);
+    renderAll();
+    showToast("Group created. Encrypted invitations are being delivered.");
+    await flushOutbox();
+  } catch (error) {
+    showModalError(`Could not create the group: ${error.message}`);
+  }
 }
 
 function openEditContactModal(deviceId) {
@@ -1752,12 +2149,17 @@ async function sendMessage(event) {
   event.preventDefault();
   const body = $("#message-input").value.trim();
   const contact = conversationContacts().find((item) => item.deviceId === state.activeContactId);
-  if (!body || !contact || !state.data) return;
+  const group = state.data && state.data.groups.find((item) => item.id === state.activeGroupId);
+  if (!body || (!contact && !group) || !state.data) return;
   if (body.length > MAX_MESSAGE_LENGTH) {
     showToast(`Messages are limited to ${MAX_MESSAGE_LENGTH} characters.`);
     return;
   }
   try {
+    if (group) {
+      await sendGroupMessage(group, body);
+      return;
+    }
     const packet = createMessagePacket(contact, body);
     packet.body = await encryptMessageForDevice(packet);
     const record = {
@@ -1787,6 +2189,61 @@ async function sendMessage(event) {
   }
 }
 
+async function sendGroupMessage(group, body) {
+  const ownDeviceId = state.data.users.profile.deviceId;
+  const recipientIds = group.memberIds.filter((deviceId) => deviceId !== ownDeviceId);
+  if (recipientIds.length < 2) throw new Error("This group no longer has enough members.");
+  const keys = await fetchRecipientPublicKeys(recipientIds);
+  const groupMessageId = newId();
+  const timestamp = nowIso();
+  const payload = `${GROUP_PACKET_PREFIX}${JSON.stringify({
+    protocol: GROUP_PROTOCOL,
+    type: "group_message",
+    groupId: group.id,
+    groupMessageId,
+    senderId: ownDeviceId,
+    timestamp,
+    body
+  })}`;
+  const outboxRecords = await Promise.all(recipientIds.map(async (recipientId) => {
+    const packet = createMessagePacket({ deviceId: recipientId }, payload);
+    packet.timestamp = timestamp;
+    packet.body = await encryptMessageForDevice(packet, keys.get(recipientId));
+    if (packet.body.length > MAX_MESSAGE_PACKET_LENGTH) {
+      throw new Error("The encrypted group message exceeds the delivery size limit.");
+    }
+    return {
+      id: packet.id,
+      senderId: packet.senderId,
+      recipientId: packet.recipientId,
+      timestamp,
+      updatedAt: timestamp,
+      body,
+      kind: "group_message",
+      groupId: group.id,
+      groupMessageId,
+      status: "queued",
+      deliveryStatus: "pending",
+      packet
+    };
+  }));
+  const previousMessages = state.data.messages;
+  const previousUpdatedAt = group.updatedAt;
+  state.data.messages = [...previousMessages, ...outboxRecords];
+  group.updatedAt = timestamp;
+  $("#message-input").value = "";
+  try {
+    await persistData();
+  } catch (error) {
+    state.data.messages = previousMessages;
+    group.updatedAt = previousUpdatedAt;
+    $("#message-input").value = body;
+    throw error;
+  }
+  renderAll();
+  await flushOutbox();
+}
+
 async function flushOutbox() {
   if (!state.data || !state.cloudProfile || !state.cloudClient || !navigator.onLine) return;
   const pending = state.data.messages.filter((message) => message.packet && (
@@ -1794,38 +2251,56 @@ async function flushOutbox() {
     message.deliveryStatus !== "delivered"
   ));
   const now = Date.now();
-  for (const message of pending) {
-    const lastAttempt = state.cloudAttempts.get(message.id) || 0;
-    if (now - lastAttempt < 15000) continue;
-    state.cloudAttempts.set(message.id, now);
+  const ready = pending.filter((message) => now - (state.cloudAttempts.get(message.id) || 0) >= 15000);
+  for (let offset = 0; offset < ready.length; offset += 10) {
+    const batch = ready.slice(offset, offset + 10);
+    const previous = batch.map((message) => ({
+      message,
+      status: message.status,
+      updatedAt: message.updatedAt
+    }));
+    batch.forEach((message) => state.cloudAttempts.set(message.id, now));
     try {
-      const { error } = await state.cloudClient
-        .from("message_queue")
-        .upsert({
-          id: message.packet.id,
-          sender_id: state.data.users.profile.deviceId,
-          recipient_id: message.packet.recipientId,
-          message_timestamp: message.packet.timestamp,
-          body: message.packet.body
-        }, { onConflict: "id", ignoreDuplicates: true });
-      if (error) throw error;
-      const previousStatus = message.status;
-      const previousUpdatedAt = message.updatedAt;
-      message.status = "sent";
-      message.updatedAt = nowIso();
+      await Promise.all(batch.map(async (message) => {
+        const { error } = await state.cloudClient
+          .from("message_queue")
+          .upsert({
+            id: message.packet.id,
+            sender_id: state.data.users.profile.deviceId,
+            recipient_id: message.packet.recipientId,
+            message_timestamp: message.packet.timestamp,
+            body: message.packet.body
+          }, { onConflict: "id", ignoreDuplicates: true });
+        if (error) throw error;
+      }));
+      const sentAt = nowIso();
+      batch.forEach((message) => {
+        message.status = "sent";
+        message.updatedAt = sentAt;
+      });
       try {
         await persistData();
       } catch (error) {
-        message.status = previousStatus;
-        message.updatedAt = previousUpdatedAt;
+        previous.forEach((item) => {
+          if (item.message.deliveryStatus !== "delivered") {
+            item.message.status = item.status;
+            item.message.updatedAt = item.updatedAt;
+          }
+        });
         throw error;
       }
       renderAll();
     } catch (error) {
+      previous.forEach((item) => {
+        if (item.message.deliveryStatus !== "delivered") {
+          item.message.status = item.status;
+          item.message.updatedAt = item.updatedAt;
+        }
+      });
       if (/socket closed:\s*1006|abnormal closure|status:\s*CLOSED|status:\s*TIMED_OUT/i.test(error.message)) {
         reportCloudConnectionError(error);
       } else {
-        showToast(`Supabase direct messaging failed: ${error.message}`);
+        showToast(`Supabase message delivery failed: ${error.message}`);
       }
     }
   }
@@ -1928,6 +2403,126 @@ async function sendCloudEvent(topic, event, payload) {
   return send;
 }
 
+async function receiveGroupPacket(packet, payload) {
+  const ownDeviceId = state.data.users.profile.deviceId;
+  if (!payload || payload.protocol !== GROUP_PROTOCOL) {
+    throw new Error("The encrypted group packet is invalid.");
+  }
+  if (payload.type === "group_invite") {
+    const incoming = payload.group;
+    if (
+      !incoming ||
+      typeof incoming.id !== "string" ||
+      !/^[0-9a-f-]{36}$/i.test(incoming.id) ||
+      typeof incoming.name !== "string" ||
+      !incoming.name.trim() ||
+      incoming.name.length > 60 ||
+      (incoming.avatarData !== "" && !isValidAvatarData(incoming.avatarData)) ||
+      !Array.isArray(incoming.memberIds) ||
+      incoming.memberIds.length < 3 ||
+      incoming.memberIds.length > MAX_GROUP_MEMBERS ||
+      incoming.memberIds.some((deviceId) => !isValidDeviceId(deviceId)) ||
+      new Set(incoming.memberIds).size !== incoming.memberIds.length ||
+      incoming.createdBy !== packet.senderId ||
+      !incoming.memberIds.includes(packet.senderId) ||
+      !incoming.memberIds.includes(ownDeviceId) ||
+      !Number.isFinite(Date.parse(incoming.createdAt))
+    ) {
+      throw new Error("The group invitation has invalid group details.");
+    }
+    const existing = state.data.groups.find((group) => group.id === incoming.id);
+    if (existing) {
+      const sameMembers = [...existing.memberIds].sort().join(",") ===
+        [...incoming.memberIds].sort().join(",");
+      if (!sameMembers || existing.createdBy !== incoming.createdBy ||
+          existing.name !== incoming.name || existing.avatarData !== incoming.avatarData) {
+        throw new Error("This group ID conflicts with a group already in your cloud profile.");
+      }
+      await sendCloudAcknowledgement(packet);
+      return true;
+    }
+    const group = {
+      id: incoming.id,
+      name: incoming.name.trim(),
+      avatarData: incoming.avatarData || "",
+      memberIds: [...incoming.memberIds],
+      createdBy: incoming.createdBy,
+      createdAt: incoming.createdAt,
+      updatedAt: Number.isFinite(Date.parse(incoming.updatedAt)) ? incoming.updatedAt : incoming.createdAt
+    };
+    const previousGroups = state.data.groups;
+    state.data.groups = [...previousGroups, group];
+    try {
+      await persistData();
+    } catch (error) {
+      state.data.groups = previousGroups;
+      throw error;
+    }
+    renderAll();
+    refreshPublicProfiles(group.memberIds.filter((deviceId) => deviceId !== ownDeviceId))
+      .catch((error) => showToast(`Could not load group member profiles: ${error.message}`));
+    showToast(`Group invitation received: ${group.name}.`);
+    await sendCloudAcknowledgement(packet);
+    return true;
+  }
+
+  if (payload.type !== "group_message") {
+    throw new Error("The encrypted group packet type is not supported.");
+  }
+  const group = state.data.groups.find((item) => item.id === payload.groupId);
+  if (
+    !group ||
+    payload.senderId !== packet.senderId ||
+    !group.memberIds.includes(packet.senderId) ||
+    !group.memberIds.includes(ownDeviceId) ||
+    typeof payload.groupMessageId !== "string" ||
+    !/^[0-9a-f-]{36}$/i.test(payload.groupMessageId) ||
+    typeof payload.body !== "string" ||
+    !payload.body.trim() ||
+    payload.body.length > MAX_MESSAGE_LENGTH ||
+    !Number.isFinite(Date.parse(payload.timestamp)) ||
+    payload.timestamp !== packet.timestamp
+  ) {
+    throw new Error("The encrypted group message is invalid or not addressed to a known group.");
+  }
+  const alreadySaved = state.data.messages.some((message) =>
+    message && message.groupId === group.id &&
+    message.groupMessageId === payload.groupMessageId);
+  if (alreadySaved) {
+    await sendCloudAcknowledgement(packet);
+    return true;
+  }
+  const record = {
+    id: packet.id,
+    senderId: packet.senderId,
+    recipientId: ownDeviceId,
+    timestamp: payload.timestamp,
+    body: payload.body,
+    kind: "group_message",
+    groupId: group.id,
+    groupMessageId: payload.groupMessageId,
+    status: "received",
+    updatedAt: nowIso()
+  };
+  const previousMessages = state.data.messages;
+  const previousUpdatedAt = group.updatedAt;
+  state.data.messages = [...previousMessages, record];
+  if (Date.parse(payload.timestamp) > Date.parse(group.updatedAt || "")) {
+    group.updatedAt = payload.timestamp;
+  }
+  try {
+    await persistData();
+  } catch (error) {
+    state.data.messages = previousMessages;
+    group.updatedAt = previousUpdatedAt;
+    throw error;
+  }
+  renderAll();
+  showToast("New encrypted group message received and synced.");
+  await sendCloudAcknowledgement(packet);
+  return true;
+}
+
 async function getCloudEventChannel(topic) {
   const existing = state.cloudEventChannels.get(topic);
   if (existing) return existing;
@@ -1963,7 +2558,7 @@ async function receiveCloudMessage(packet) {
     packet.senderId === ownDeviceId ||
     typeof packet.body !== "string" ||
     !packet.body.trim() ||
-    packet.body.length > 70000 ||
+    packet.body.length > MAX_MESSAGE_PACKET_LENGTH ||
     !Number.isFinite(Date.parse(packet.timestamp))
   ) {
     showToast("A Supabase message was invalid and was discarded.");
@@ -1979,6 +2574,15 @@ async function receiveCloudMessage(packet) {
       return true;
     }
     const body = await decryptMessageFromDevice(packet);
+    if (body.startsWith(GROUP_PACKET_PREFIX)) {
+      let payload;
+      try {
+        payload = JSON.parse(body.slice(GROUP_PACKET_PREFIX.length));
+      } catch {
+        throw new Error("The encrypted group packet is malformed.");
+      }
+      return await receiveGroupPacket(packet, payload);
+    }
     if (!body.trim() || body.length > MAX_MESSAGE_LENGTH) {
       throw new Error("The decrypted message is empty or exceeds the size limit.");
     }
@@ -2161,20 +2765,26 @@ function handleClick(event) {
     loadCloudProfilePicker();
   }
   if (event.target.closest("#join-room")) openRoomModal(savedRoomCode());
+  if (event.target.closest("#create-group")) openCreateGroupModal();
   if (event.target.closest("#new-message")) {
-    const conversations = conversationContacts();
+    const conversations = conversationEntries();
     if (!state.data || !conversations.length) {
       if (!state.data) showToast("Sign in and unlock a Cloudless ID first.");
       else openAddContactModal();
       return;
     }
     switchView("messages");
-    if (!state.activeContactId) selectConversation(conversations[0].deviceId);
+    if (!state.activeContactId && !state.activeGroupId) {
+      const first = conversations[0];
+      if (first.type === "group") selectGroup(first.id);
+      else selectConversation(first.id);
+    }
     $("#message-input").focus();
   }
   if (event.target.closest("#chat-empty-action")) {
-    const firstContact = conversationContacts()[0];
-    if (firstContact) selectConversation(firstContact.deviceId);
+    const first = conversationEntries()[0];
+    if (first && first.type === "group") selectGroup(first.id);
+    else if (first) selectConversation(first.id);
     else openAddContactModal();
   }
   if (event.target.closest("#profile-avatar-select")) $("#profile-avatar-file").click();
@@ -2186,14 +2796,19 @@ function handleClick(event) {
   if (event.target.closest("#modal-close")) closeModal();
   if (event.target.closest("#copy-device-id")) copyDeviceId();
   if (event.target.closest("#new-device-id")) openNewIdentityModal();
-  if (event.target.closest("#chat-info") && state.activeContactId) {
-    const contact = conversationContacts().find((item) => item.deviceId === state.activeContactId);
-    if (window.matchMedia("(max-width: 1200px)").matches) {
-      openContactDetailsModal(contact);
-    } else {
-      state.detailsOpen = !state.detailsOpen;
-      renderChat();
-      $("#chat-info").setAttribute("aria-expanded", String(state.detailsOpen));
+  if (event.target.closest("#chat-info")) {
+    if (state.activeGroupId) {
+      const group = state.data && state.data.groups.find((item) => item.id === state.activeGroupId);
+      if (group) openGroupDetailsModal(group);
+    } else if (state.activeContactId) {
+      const contact = conversationContacts().find((item) => item.deviceId === state.activeContactId);
+      if (contact && window.matchMedia("(max-width: 1200px)").matches) {
+        openContactDetailsModal(contact);
+      } else if (contact) {
+        state.detailsOpen = !state.detailsOpen;
+        renderChat();
+        $("#chat-info").setAttribute("aria-expanded", String(state.detailsOpen));
+      }
     }
   }
   if (event.target.closest("#details-close")) closeContactDetails();

@@ -46,6 +46,13 @@ Messages are encrypted to the recipient's Cloudless ID using an ephemeral
 ECDH key and AES-GCM before being placed in Supabase's delivery queue.
 Recipients decrypt messages in their browser. The queue retains encrypted
 messages until the recipient has saved them to their encrypted cloud history.
+Group chats use the same end-to-end encryption: each invitation and message is
+encrypted separately for every member, then delivered through the queue.
+Group names, avatars, membership and message history are saved inside each
+member's encrypted cloud vault. Membership is fixed after creation; a group
+contains the creator and at least two selected contacts, with a maximum of 100
+members. Delivery metadata still exposes sender and recipient device IDs to
+Supabase.
 Supabase can still see account/device identifiers, delivery metadata, and
 traffic timing. Supabase also distributes recipient public keys; a malicious
 provider able to replace those keys could undermine who a message is encrypted
@@ -57,9 +64,11 @@ decrypt and sync that profile.
 
 ## Database setup
 
-Apply the SQL migrations in `supabase/migrations/` in order. The latest
-migration adds account-owned encrypted vaults, multiple IDs per email account,
-public device encryption keys, and Realtime updates for cross-browser sync.
+Apply the SQL migrations in `supabase/migrations/` in order. Together they
+create account-owned encrypted vaults, multiple IDs per email account, public
+device encryption keys, and Realtime updates for cross-browser sync. The newest
+migration raises the encrypted delivery-queue limit for group invitations and
+messages.
 The app uses the Supabase Auth session and Row Level Security; do not disable
 RLS or expose a service-role key.
 
