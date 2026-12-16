@@ -33,9 +33,14 @@ to add another. Each ID has its own contacts, settings and conversation history.
 
 On first use, Cloudless explains that chats are saved to Supabase. Each ID has
 a separate recovery passphrase. The browser derives an encryption key from it
-with PBKDF2 and encrypts the full profile before syncing it. The passphrase is
-never sent to Supabase. Keep it safe: losing it means the encrypted cloud
-profile cannot be recovered, even with access to the email account.
+with PBKDF2 and encrypts the private profile and chat history before syncing
+them. The passphrase is never sent to Supabase. Keep it safe: losing it means
+the encrypted cloud profile cannot be recovered, even with access to the email
+account.
+
+Each ID also has a public display name, bio, and avatar. These details are
+shared with signed-in Cloudless users; keep private information out of the bio.
+The rest of the profile and chat history remain encrypted.
 
 Messages are encrypted to the recipient's Cloudless ID using an ephemeral
 ECDH key and AES-GCM before being placed in Supabase's delivery queue.

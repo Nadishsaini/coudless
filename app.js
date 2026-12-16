@@ -1,10 +1,7 @@
-const APP_BUILD = "plug-and-play-20261106d";
-const DB_NAME = "cloudless-local-mirror";
-const DB_STORE = "mirror";
+const APP_BUILD = "cloud-cloud-only-3";
 const MAX_MESSAGE_LENGTH = 10000;
-const DEFAULT_VAULT_ID = "default";
-const DEFAULT_VAULT_LABEL = "Default profile";
-const DEFAULT_DEMO_ROOM = "demo";
+const MAX_PROFILE_BIO_LENGTH = 190;
+const MAX_AVATAR_DATA_LENGTH = 150000;
 const DEFAULT_DEMO_SUPABASE = {
   url: "https://kypcdlzvcwetqtlatsze.supabase.co",
   publishableKey: "sb_publishable_LSlIfh2lJkomSeB1XO9Fcw_9WVrPF8g"
@@ -12,23 +9,27 @@ const DEFAULT_DEMO_SUPABASE = {
 
 const state = {
   data: null,
-  directory: null,
-  vaultId: DEFAULT_VAULT_ID,
-  vaultLabel: DEFAULT_VAULT_LABEL,
-  mirrorKey: null,
-  mirrorKeyDeviceId: null,
+  syncKey: null,
+  cloudProfile: null,
+  accountUserId: null,
   activeContactId: null,
   detailsOpen: false,
   activeView: "messages",
   pollTimer: null,
   toastTimer: null,
   saving: Promise.resolve(),
-  isPolling: false,
   cloudClient: null,
   cloudChannel: null,
   cloudConnecting: null,
   cloudDeviceId: null,
   cloudEnabled: false,
+  authListener: null,
+  profileChannel: null,
+  publicProfileChannel: null,
+  publicProfileSubscriptionKey: "",
+  publicProfiles: new Map(),
+  pendingAvatarData: "",
+  profileLoadInFlight: false,
   cloudLastError: null,
   roomCode: null,
   roomChannel: null,
@@ -37,8 +38,7 @@ const state = {
   cloudEventConnecting: new Map(),
   cloudEventQueue: Promise.resolve(),
   cloudAttempts: new Map(),
-  cloudMessagesInFlight: new Set(),
-  resetting: false
+  cloudMessagesInFlight: new Set()
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -58,13 +58,16 @@ function applyTheme(theme) {
 }
 
 function toggleTheme() {
+  const previous = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
   const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   applyTheme(theme);
-  try {
-    localStorage.setItem("cloudless-theme", theme);
-  } catch (error) {
-    showToast(`Theme changed, but the preference could not be saved: ${error.message}`);
-  }
+  if (!state.data) return;
+  state.data.settings = { ...state.data.settings, theme, updatedAt: nowIso() };
+  persistData().catch((error) => {
+    state.data.settings = { ...state.data.settings, theme: previous, updatedAt: nowIso() };
+    applyTheme(previous);
+    showToast(`Theme changed, but could not sync the preference: ${error.message}`);
+  });
 }
 
 function emptyData() {
@@ -72,12 +75,41 @@ function emptyData() {
     users: null,
     contacts: [],
     messages: [],
-    settings: { updatedAt: new Date(0).toISOString() }
+    settings: { theme: "dark", updatedAt: new Date(0).toISOString() }
   };
 }
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+function isValidAvatarData(value) {
+  return typeof value === "string" &&
+    value.length <= MAX_AVATAR_DATA_LENGTH &&
+    /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value);
+}
+
+function normalizePublicProfile(row) {
+  return {
+    name: typeof row.public_name === "string" ? row.public_name.slice(0, 60) : "",
+    bio: typeof row.public_bio === "string" ? row.public_bio.slice(0, MAX_PROFILE_BIO_LENGTH) : "",
+    avatarData: isValidAvatarData(row.avatar_data) ? row.avatar_data : ""
+  };
+}
+
+function setAvatarElement(element, name, avatarData = "") {
+  element.replaceChildren();
+  if (isValidAvatarData(avatarData)) {
+    const image = document.createElement("img");
+    image.src = avatarData;
+    image.alt = "";
+    image.loading = "lazy";
+    element.append(image);
+    element.classList.add("has-image");
+    return;
+  }
+  element.classList.remove("has-image");
+  element.textContent = avatarLetter(name);
 }
 
 function toBase64(bytes) {
@@ -90,13 +122,170 @@ function fromBase64(value) {
   return Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
 }
 
+async function deriveCloudKey(passphrase, salt) {
+  const material = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(passphrase),
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations: 310000 },
+    material,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+async function encryptCloudData(data, key) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    key,
+    encoder.encode(JSON.stringify(data))
+  );
+  return { iv: toBase64(iv), ciphertext: toBase64(ciphertext) };
+}
+
+async function decryptCloudData(row, key) {
+  const plaintext = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: fromBase64(row.iv) },
+    key,
+    fromBase64(row.ciphertext)
+  );
+  const data = normalizeData(JSON.parse(decoder.decode(plaintext)));
+  if (!data.users || data.users.profile.deviceId !== row.device_id) {
+    throw new Error("This encrypted cloud profile does not match its Cloudless ID.");
+  }
+  return data;
+}
+
+async function encryptMessageForDevice(packet) {
+  const { data: recipient, error } = await state.cloudClient
+    .from("device_public_keys")
+    .select("public_key")
+    .eq("device_id", packet.recipientId)
+    .maybeSingle();
+  if (error) throw new Error(`Could not find the recipient's encryption key: ${error.message}`);
+  if (!recipient) throw new Error("That Cloudless ID has not registered an encryption key yet.");
+  const recipientKey = await crypto.subtle.importKey(
+    "jwk",
+    recipient.public_key,
+    { name: "ECDH", namedCurve: "P-256" },
+    false,
+    []
+  );
+  const ephemeral = await crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveBits"]
+  );
+  const sharedSecret = await crypto.subtle.deriveBits(
+    { name: "ECDH", public: recipientKey },
+    ephemeral.privateKey,
+    256
+  );
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const hkdfKey = await crypto.subtle.importKey("raw", sharedSecret, "HKDF", false, ["deriveKey"]);
+  const encryptionKey = await crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt,
+      info: encoder.encode(`cloudless-message:${packet.id}:${packet.senderId}:${packet.recipientId}`)
+    },
+    hkdfKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt"]
+  );
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    encryptionKey,
+    encoder.encode(packet.body)
+  );
+  return JSON.stringify({
+    version: 1,
+    ephemeralKey: await crypto.subtle.exportKey("jwk", ephemeral.publicKey),
+    salt: toBase64(salt),
+    iv: toBase64(iv),
+    ciphertext: toBase64(ciphertext)
+  });
+}
+
+async function decryptMessageFromDevice(packet) {
+  let envelope;
+  try {
+    envelope = JSON.parse(packet.body);
+  } catch {
+    throw new Error("This message is not encrypted with a supported Cloudless key.");
+  }
+  if (!envelope || envelope.version !== 1 || !envelope.ephemeralKey ||
+      typeof envelope.salt !== "string" || typeof envelope.iv !== "string" ||
+      typeof envelope.ciphertext !== "string") {
+    throw new Error("The encrypted message is invalid.");
+  }
+  const ownProfile = state.data.users.profile;
+  if (!ownProfile.privateKey) throw new Error("This Cloudless ID has no private encryption key.");
+  const privateKey = await crypto.subtle.importKey(
+    "jwk",
+    ownProfile.privateKey,
+    { name: "ECDH", namedCurve: "P-256" },
+    false,
+    ["deriveBits"]
+  );
+  const ephemeralKey = await crypto.subtle.importKey(
+    "jwk",
+    envelope.ephemeralKey,
+    { name: "ECDH", namedCurve: "P-256" },
+    false,
+    []
+  );
+  const sharedSecret = await crypto.subtle.deriveBits(
+    { name: "ECDH", public: ephemeralKey },
+    privateKey,
+    256
+  );
+  const hkdfKey = await crypto.subtle.importKey("raw", sharedSecret, "HKDF", false, ["deriveKey"]);
+  const decryptionKey = await crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: fromBase64(envelope.salt),
+      info: encoder.encode(`cloudless-message:${packet.id}:${packet.senderId}:${packet.recipientId}`)
+    },
+    hkdfKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["decrypt"]
+  );
+  const cleartext = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: fromBase64(envelope.iv) },
+    decryptionKey,
+    fromBase64(envelope.ciphertext)
+  );
+  return decoder.decode(cleartext);
+}
+
 function newId() {
   return crypto.randomUUID();
 }
 
 function normalizeData(data) {
   const users = data && data.users && data.users.profile
-    ? { profile: data.users.profile }
+    ? {
+      profile: {
+        ...data.users.profile,
+        name: typeof data.users.profile.name === "string" ? data.users.profile.name.slice(0, 60) : "",
+        bio: typeof data.users.profile.bio === "string"
+          ? data.users.profile.bio.slice(0, MAX_PROFILE_BIO_LENGTH)
+          : "",
+        avatarData: isValidAvatarData(data.users.profile.avatarData) ? data.users.profile.avatarData : ""
+      }
+    }
     : null;
   const contacts = Array.isArray(data && data.contacts)
     ? data.contacts.map((contact) => contact && typeof contact === "object"
@@ -114,7 +303,7 @@ function normalizeData(data) {
           senderId,
           recipientId,
           timestamp,
-          body: message.body
+          body: message.packet.body
         }
       };
     })
@@ -125,19 +314,17 @@ function normalizeData(data) {
     messages: chronologicalMessages(messages),
     settings: data && data.settings && typeof data.settings === "object"
       ? data.settings
-      : { updatedAt: new Date(0).toISOString() }
+      : { theme: "dark", updatedAt: new Date(0).toISOString() }
   };
 }
 
 function latestRecords(first, second, key) {
   const records = new Map();
   for (const record of [...first, ...second]) {
-    if (!record || typeof record[key] !== "string") continue;
-    const prior = records.get(record[key]);
-    if (!prior || Date.parse(record.updatedAt || record.timestamp || "") >=
-      Date.parse(prior.updatedAt || prior.timestamp || "")) {
-      records.set(record[key], record);
-    }
+    const current = records.get(record[key]);
+    const currentTime = Date.parse(current && (current.updatedAt || current.timestamp) || "");
+    const recordTime = Date.parse(record.updatedAt || record.timestamp || "");
+    if (!current || recordTime >= currentTime) records.set(record[key], record);
   }
   return [...records.values()];
 }
@@ -151,8 +338,8 @@ function mergeData(primary, secondary) {
       Date.parse(left.users.profile.updatedAt || left.users.profile.createdAt)) {
     users = right.users;
   }
-  const settings = Date.parse((right.settings.updatedAt || "")) >
-    Date.parse((left.settings.updatedAt || ""))
+  const settings = Date.parse(right.settings.updatedAt || "") >
+    Date.parse(left.settings.updatedAt || "")
     ? right.settings
     : left.settings;
   return {
@@ -161,149 +348,6 @@ function mergeData(primary, secondary) {
     messages: latestRecords(left.messages, right.messages, "id"),
     settings
   };
-}
-
-function openDatabase() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(DB_STORE, { keyPath: "id" });
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error("Could not open the encrypted local mirror."));
-  });
-}
-
-function mirrorRecordId(id) {
-  // Registry metadata is global; every other mirror record belongs to a vault.
-  return id === "vault-registry" ? id : `vault:${state.vaultId}:${id}`;
-}
-
-async function readMirror(id = "state") {
-  const database = await openDatabase();
-  try {
-    return await new Promise((resolve, reject) => {
-      const request = database.transaction(DB_STORE, "readonly").objectStore(DB_STORE).get(mirrorRecordId(id));
-      request.onsuccess = () => resolve(request.result || null);
-      request.onerror = () => reject(request.error || new Error("Could not read the encrypted local mirror."));
-    });
-  } finally {
-    database.close();
-  }
-}
-
-async function writeMirror(record) {
-  const database = await openDatabase();
-  try {
-    await new Promise((resolve, reject) => {
-      const request = database.transaction(DB_STORE, "readwrite").objectStore(DB_STORE).put({
-        ...record,
-        id: mirrorRecordId(record.id)
-      });
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error || new Error("Could not update the encrypted local mirror."));
-    });
-  } finally {
-    database.close();
-  }
-}
-
-async function saveLocalMirrorKey(deviceId, key) {
-  await writeMirror({ id: "mirror-key", deviceId, key });
-}
-
-async function saveEncryptedMirror() {
-  if (!state.data || !state.mirrorKey || !state.data.users) return;
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const mirrorData = {
-    ...state.data,
-    messages: chronologicalMessages(state.data.messages)
-  };
-  const plaintext = encoder.encode(JSON.stringify(mirrorData));
-  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, state.mirrorKey, plaintext);
-  await writeMirror({
-    id: "state",
-    deviceId: state.data.users.profile.deviceId,
-    iv: toBase64(iv),
-    ciphertext: toBase64(ciphertext),
-    updatedAt: nowIso()
-  });
-}
-
-async function unlockMirror(record, key) {
-  if (!record || !record.ciphertext) return emptyData();
-  const cleartext = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: fromBase64(record.iv) },
-    key,
-    fromBase64(record.ciphertext)
-  );
-  return normalizeData(JSON.parse(decoder.decode(cleartext)));
-}
-
-async function unlockLegacyMirror(record, privateKey) {
-  if (!record || !record.ciphertext || !record.wrappedKey) return emptyData();
-  const rawKey = await crypto.subtle.decrypt(
-    { name: "RSA-OAEP" },
-    privateKey,
-    fromBase64(record.wrappedKey)
-  );
-  const key = await crypto.subtle.importKey("raw", rawKey, "AES-GCM", true, ["encrypt", "decrypt"]);
-  const data = await unlockMirror(record, key);
-  state.mirrorKey = key;
-  return data;
-}
-
-async function deleteMirrorRecord(id) {
-  const database = await openDatabase();
-  try {
-    await new Promise((resolve, reject) => {
-      const request = database.transaction(DB_STORE, "readwrite").objectStore(DB_STORE).delete(mirrorRecordId(id));
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error || new Error("Could not update the local mirror."));
-    });
-  } finally {
-    database.close();
-  }
-}
-
-async function clearMirrorDatabase() {
-  const database = await openDatabase();
-  try {
-    await new Promise((resolve, reject) => {
-      const request = database.transaction(DB_STORE, "readwrite").objectStore(DB_STORE).clear();
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error || new Error("Could not clear the local mirror."));
-    });
-  } finally {
-    database.close();
-  }
-}
-
-async function getJsonFile(directory, name, fallback) {
-  let handle;
-  try {
-    handle = await directory.getFileHandle(name);
-  } catch (error) {
-    if (error.name === "NotFoundError") return fallback;
-    throw error;
-  }
-  const file = await handle.getFile();
-  if (file.size === 0) return fallback;
-  try {
-    return JSON.parse(await file.text());
-  } catch {
-    throw new Error(`${name} contains invalid JSON. No data was changed.`);
-  }
-}
-
-async function writeJsonFile(directory, name, data) {
-  const handle = await directory.getFileHandle(name, { create: true });
-  const writable = await handle.createWritable();
-  try {
-    await writable.write(`${JSON.stringify(data, null, 2)}\n`);
-  } catch (error) {
-    await writable.abort();
-    throw error;
-  }
-  await writable.close();
 }
 
 function chronologicalMessages(messages) {
@@ -315,315 +359,40 @@ function chronologicalMessages(messages) {
   });
 }
 
-async function readChatFiles(directory) {
-  let chatsDirectory;
-  try {
-    chatsDirectory = await directory.getDirectoryHandle("chats");
-  } catch (error) {
-    if (error.name === "NotFoundError") return { contacts: [], messages: [] };
-    throw error;
-  }
-
-  const contacts = [];
-  const messages = [];
-  for await (const [filename, handle] of chatsDirectory.entries()) {
-    if (handle.kind !== "file" || !filename.toLowerCase().endsWith(".json")) continue;
-    const file = await handle.getFile();
-    let chat;
-    try {
-      chat = JSON.parse(await file.text());
-    } catch {
-      throw new Error(`chats/${filename} contains invalid JSON. No data was changed.`);
-    }
-    if (!chat || !/^CLD-[A-Z0-9-]{4,80}$/i.test(chat.deviceId) || !Array.isArray(chat.messages)) {
-      throw new Error(`chats/${filename} is not a valid Cloudless conversation file.`);
-    }
-    if (chat.contact && typeof chat.contact === "object") {
-      contacts.push({
-        ...chat.contact,
-        deviceId: chat.deviceId,
-        updatedAt: chat.contact.updatedAt || chat.updatedAt || new Date(0).toISOString()
-      });
-    }
-    for (const message of chat.messages) {
-      if (
-        message &&
-        typeof message.id === "string" &&
-        (message.senderId === chat.deviceId || message.recipientId === chat.deviceId) &&
-        Number.isFinite(Date.parse(message.timestamp))
-      ) {
-        messages.push(message);
-      }
-    }
-  }
-  return { contacts, messages };
-}
-
-async function readVaultData(directory) {
-  if (directory.kind === "server") {
-    const response = await fetch("/api/vault", { cache: "no-store" });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || `Could not read the default vault (${response.status}).`);
-    return mergeData(
-      normalizeData(data),
-      normalizeData({ contacts: data.chats.flatMap((chat) => chat.contact ? [chat.contact] : []),
-        messages: data.chats.flatMap((chat) => chat.messages || []) })
-    );
-  }
-  const [users, contacts, messages, settings, chats] = await Promise.all([
-    getJsonFile(directory, "users.json", null),
-    getJsonFile(directory, "contacts.json", []),
-    getJsonFile(directory, "messages.json", []),
-    getJsonFile(directory, "settings.json", { updatedAt: new Date(0).toISOString() }),
-    readChatFiles(directory)
-  ]);
-  const chatData = normalizeData(chats);
-  return mergeData(
-    normalizeData({ users, contacts, messages, settings }),
-    chatData
-  );
-}
-
-async function writeVaultData(directory, data) {
-  if (directory.kind === "server") {
-    const response = await fetch("/api/vault", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        users: data.users,
-        contacts: data.contacts,
-        messages: chronologicalMessages(data.messages),
-        settings: data.settings
-      })
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || `Could not save the default vault (${response.status}).`);
-    return;
-  }
-  await writeJsonFile(directory, "users.json", data.users);
-  await writeJsonFile(directory, "contacts.json", data.contacts);
-  await writeJsonFile(directory, "messages.json", chronologicalMessages(data.messages));
-  await writeJsonFile(directory, "settings.json", data.settings);
-
-  const chatsDirectory = await directory.getDirectoryHandle("chats", { create: true });
-  for (const contact of data.contacts) {
-    if (!/^CLD-[A-Z0-9-]{4,80}$/i.test(contact.deviceId)) {
-      throw new Error(`Cannot save a conversation with invalid Cloudless ID: ${contact.deviceId}`);
-    }
-    const chat = {
-      deviceId: contact.deviceId,
-      contact,
-      updatedAt: nowIso(),
-      messages: chronologicalMessages(
-        data.messages.filter((message) =>
-          message.senderId === contact.deviceId || message.recipientId === contact.deviceId)
-      )
-    };
-    await writeJsonFile(chatsDirectory, `${contact.deviceId}.json`, chat);
-  }
-}
-
-async function getDefaultVaultDirectory() {
-  return { kind: "server", name: "Default profile" };
-}
-
-async function readVaultRegistry() {
-  const database = await openDatabase();
-  try {
-    return await new Promise((resolve, reject) => {
-      const request = database.transaction(DB_STORE, "readonly")
-        .objectStore(DB_STORE).get("vault-registry");
-      request.onsuccess = () => resolve(request.result || { vaults: [] });
-      request.onerror = () => reject(request.error || new Error("Could not read the vault registry."));
-    });
-  } finally {
-    database.close();
-  }
-}
-
-async function writeVaultRegistry(registry) {
-  const database = await openDatabase();
-  try {
-    await new Promise((resolve, reject) => {
-      const request = database.transaction(DB_STORE, "readwrite").objectStore(DB_STORE).put({
-        id: "vault-registry",
-        vaults: registry.vaults
-      });
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error || new Error("Could not update the vault registry."));
-    });
-  } finally {
-    database.close();
-  }
-}
-
-async function rememberVault(directory, name, id = `vault-${crypto.randomUUID()}`) {
-  const registry = await readVaultRegistry();
-  const existing = registry.vaults.find((vault) => vault.id === id);
-  const vault = { id, name, handle: directory };
-  registry.vaults = existing
-    ? registry.vaults.map((item) => item.id === id ? { ...item, ...vault } : item)
-    : [...registry.vaults, vault];
-  await writeVaultRegistry(registry);
-  return vault;
-}
-
-async function rememberVaultIdentity(vaultId, deviceId) {
-  const registry = await readVaultRegistry();
-  const vault = registry.vaults.find((item) => item.id === vaultId);
-  if (!vault || vault.deviceId === deviceId) return;
-  await writeVaultRegistry({
-    vaults: registry.vaults.map((item) =>
-      item.id === vaultId ? { ...item, deviceId } : item)
-  });
-}
-
-async function findRememberedVault(directory) {
-  const registry = await readVaultRegistry();
-  for (const vault of registry.vaults || []) {
-    if (vault.handle && typeof vault.handle.isSameEntry === "function" &&
-        await vault.handle.isSameEntry(directory)) {
-      return vault;
-    }
-  }
-  return null;
-}
-
-async function rememberDefaultVault(directory) {
-  return rememberVault(directory, DEFAULT_VAULT_LABEL, DEFAULT_VAULT_ID);
-}
-
-async function clearDirectoryData(directory) {
-  if (directory.kind === "server") {
-    const response = await fetch("/api/reset", { method: "POST" });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || `Could not reset the default vault (${response.status}).`);
-    return;
-  }
-  for (const filename of ["users.json", "contacts.json", "messages.json", "settings.json"]) {
-    try {
-      await directory.removeEntry(filename);
-    } catch (error) {
-      if (error.name !== "NotFoundError") throw error;
-    }
-  }
-  try {
-    const chatsDirectory = await directory.getDirectoryHandle("chats");
-    for await (const [filename, handle] of chatsDirectory.entries()) {
-      if (handle.kind === "file") await chatsDirectory.removeEntry(filename);
-    }
-    if (!(await chatsDirectory.entries().next()).done) return;
-    await directory.removeEntry("chats");
-  } catch (error) {
-    if (error.name !== "NotFoundError") throw error;
-  }
-}
-
-function clearSavedRoom() {
-  try {
-    localStorage.removeItem("cloudless-room");
-  } catch (error) {
-    console.warn("Could not clear the saved room code.", error);
-  }
-  const url = new URL(window.location.href);
-  url.searchParams.delete("room");
-  window.history.replaceState({}, "", url);
-}
-
 function openNewIdentityModal() {
-  if (!state.data || state.resetting) return;
-  openModal({
-    eyebrow: "START OVER",
-    title: "Create a new ID?",
-    intro: "This permanently deletes contacts, messages, profiles, encrypted browser data, saved vaults, and room settings. A new Cloudless ID will be created immediately.",
-    buttons: [
-      { label: "Cancel", action: closeModal },
-      { label: "Delete everything and create new ID", primary: true, action: createNewIdentity }
-    ]
-  });
+  if (!state.accountUserId) return;
+  openNewCloudProfileModal();
 }
 
 async function createNewIdentity() {
-  if (state.resetting) return;
-  state.resetting = true;
   closeModal();
-  const activeDirectory = state.directory;
-  try {
-    const registry = await readVaultRegistry();
-    const directories = [...new Map(
-      [...(registry.vaults || []).map((vault) => vault.handle), activeDirectory]
-        .filter(Boolean)
-        .map((directory) => [directory, directory])
-    ).values()];
-    for (const directory of directories) {
-      if (directory.kind !== "server" && typeof directory.requestPermission === "function" &&
-          await directory.requestPermission({ mode: "readwrite" }) !== "granted") {
-        throw new Error(`Permission was not granted to clear ${directory.name || "a saved vault"}.`);
-      }
-    }
-    await stopVaultContext();
-    for (const directory of directories) await clearDirectoryData(directory);
-    await clearMirrorDatabase();
-    clearSavedRoom();
-    state.roomCode = null;
-    state.vaultId = DEFAULT_VAULT_ID;
-    state.vaultLabel = DEFAULT_VAULT_LABEL;
-    const freshDirectory = activeDirectory || await getDefaultVaultDirectory();
-    await rememberDefaultVault(freshDirectory);
-    await switchVault(freshDirectory, DEFAULT_VAULT_ID, DEFAULT_VAULT_LABEL);
-    showToast("Everything was deleted. Your new Cloudless ID is ready.");
-  } catch (error) {
-    showToast(`Could not create a new ID: ${error.message}`);
-  } finally {
-    state.resetting = false;
-  }
+  openNewCloudProfileModal();
 }
 
 function createIdentity() {
   const deviceId = `CLD-${crypto.randomUUID().toUpperCase()}`;
   const createdAt = nowIso();
   return {
-    profile: { deviceId, name: "My Cloudless", createdAt, updatedAt: createdAt }
+    profile: {
+      deviceId,
+      name: "My Cloudless",
+      bio: "",
+      avatarData: "",
+      createdAt,
+      updatedAt: createdAt
+    }
   };
 }
 
-async function ensureMirrorKey(deviceId) {
-  if (state.mirrorKey && state.mirrorKeyDeviceId === deviceId) return;
-  const saved = await readMirror("mirror-key");
-  if (saved && saved.deviceId === deviceId && saved.key) {
-    state.mirrorKey = saved.key;
-    state.mirrorKeyDeviceId = deviceId;
-    return;
-  }
-  state.mirrorKey = await crypto.subtle.generateKey(
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"]
-  );
-  state.mirrorKeyDeviceId = deviceId;
-  await saveLocalMirrorKey(deviceId, state.mirrorKey);
-}
-
-async function persistData({ requireUsb = false } = {}) {
+async function persistData() {
   if (!state.data || !state.data.users) return;
   state.saving = state.saving.catch(() => {}).then(async () => {
-    await ensureMirrorKey(state.data.users.profile.deviceId);
+    if (!navigator.onLine) throw new Error("Connect to the internet before saving cloud-synced chats.");
+    if (!state.cloudEnabled || !state.cloudClient) throw new Error("Supabase is unavailable; chat changes were not saved.");
     state.data.messages = chronologicalMessages(state.data.messages);
-    await saveEncryptedMirror();
-    if (state.directory) {
-      try {
-        await writeVaultData(state.directory, state.data);
-        setStorageStatus(`Vault active · ${state.vaultLabel}`, true);
-      } catch (error) {
-        state.directory = null;
-        setStorageStatus("Vault unavailable", false);
-        showToast(`Vault unavailable; changes are saved in the encrypted browser mirror. Reconnect to sync. (${error.message})`);
-        if (requireUsb) throw new Error(`Could not save the conversation to the active vault; the message remains queued. (${error.message})`);
-      }
-    } else {
-      setStorageStatus("Vault is not available", false);
-      if (requireUsb) throw new Error("The active vault is unavailable, so this message remains queued.");
-    }
+    await saveCloudVault();
+    $("#storage-status").textContent = "Encrypted Supabase sync";
+    $("#storage-dot").classList.add("connected");
   });
   try {
     await state.saving;
@@ -634,23 +403,7 @@ async function persistData({ requireUsb = false } = {}) {
   }
 }
 
-async function setupOrConnect() {
-  if (!window.showDirectoryPicker) {
-    throw new Error("Vault folder access requires a Chromium-based browser on localhost. Try Chrome or Edge.");
-  }
-  const directory = await window.showDirectoryPicker({ mode: "readwrite" });
-  const remembered = await findRememberedVault(directory);
-  if (remembered) {
-    await switchVault(directory, remembered.id, remembered.name);
-    return;
-  }
-  const name = await requestVaultName(directory.name || "New profile");
-  if (!name) return;
-  const vault = await rememberVault(directory, name);
-  await switchVault(directory, vault.id, vault.name);
-}
-
-async function stopVaultContext() {
+async function stopCloudContext() {
   if (state.pollTimer) {
     clearInterval(state.pollTimer);
     state.pollTimer = null;
@@ -663,6 +416,15 @@ async function stopVaultContext() {
     await state.cloudClient.removeChannel(state.roomChannel);
     state.roomChannel = null;
   }
+  if (state.profileChannel && state.cloudClient) {
+    await state.cloudClient.removeChannel(state.profileChannel);
+    state.profileChannel = null;
+  }
+  if (state.publicProfileChannel && state.cloudClient) {
+    await state.cloudClient.removeChannel(state.publicProfileChannel);
+    state.publicProfileChannel = null;
+  }
+  state.publicProfileSubscriptionKey = "";
   state.roomConnecting = null;
   for (const channel of state.cloudEventChannels.values()) {
     if (state.cloudClient) await state.cloudClient.removeChannel(channel);
@@ -674,207 +436,55 @@ async function stopVaultContext() {
   state.cloudConnecting = null;
   state.cloudAttempts.clear();
   state.cloudMessagesInFlight.clear();
+  state.publicProfiles.clear();
+  state.pendingAvatarData = "";
   state.activeContactId = null;
   state.data = null;
-  state.directory = null;
-  state.mirrorKey = null;
-  state.mirrorKeyDeviceId = null;
+  state.cloudProfile = null;
+  state.syncKey = null;
   state.saving = Promise.resolve();
 }
 
-async function switchVault(directory, vaultId, vaultLabel) {
-  if (state.data) await persistData();
-  await stopVaultContext();
-  state.directory = directory;
-  state.vaultId = vaultId;
-  state.vaultLabel = vaultLabel;
-  const vaultData = await readVaultData(directory);
-  const registry = await readVaultRegistry();
-  const existingOwner = (registry.vaults || []).find((vault) =>
-    vault.id !== vaultId &&
-    vault.deviceId &&
-    vaultData.users &&
-    vault.deviceId === vaultData.users.profile.deviceId);
-  const hasIdentityCollision = Boolean(existingOwner);
-
-  const mirrorRecord = hasIdentityCollision ? null : await readMirror();
-
-  if (vaultData.users && !hasIdentityCollision) {
-    let localData = null;
-    if (mirrorRecord && mirrorRecord.deviceId === vaultData.users.profile.deviceId) {
-      const mirrorKeyRecord = await readMirror("mirror-key");
-      if (mirrorKeyRecord && mirrorKeyRecord.deviceId === mirrorRecord.deviceId && mirrorKeyRecord.key) {
-        localData = await unlockMirror(mirrorRecord, mirrorKeyRecord.key);
-      } else {
-        const legacyKeyRecord = await readMirror("private-key");
-        if (legacyKeyRecord && legacyKeyRecord.deviceId === mirrorRecord.deviceId && legacyKeyRecord.key) {
-          localData = await unlockLegacyMirror(mirrorRecord, legacyKeyRecord.key);
-          state.mirrorKeyDeviceId = mirrorRecord.deviceId;
-          await saveLocalMirrorKey(mirrorRecord.deviceId, state.mirrorKey);
-          await deleteMirrorRecord("private-key");
-        }
-      }
-    }
-    state.data = localData ? mergeData(vaultData, localData) : vaultData;
-  } else {
-    if (!hasIdentityCollision && (vaultData.contacts.length || vaultData.messages.length)) {
-      throw new Error("This folder has Cloudless data but no users.json. Choose its original vault folder.");
-    }
-    state.data = {
-      ...emptyData(),
-      users: createIdentity()
-    };
-  }
-
-  await rememberVaultIdentity(vaultId, state.data.users.profile.deviceId);
-  await ensureMirrorKey(state.data.users.profile.deviceId);
-  await writeVaultData(directory, state.data);
-  await saveEncryptedMirror();
-  updateIdentityUI();
-  renderAll();
-  updateVaultUI();
-  setStorageStatus(`Vault active · ${state.vaultLabel}`, true);
-  setComposerEnabled(true);
-  startPolling();
-  showToast(`Vault switched to ${state.vaultLabel}. Its identity and contacts are isolated.`);
-}
-
-function requestVaultName(defaultName) {
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      closeModal();
-      resolve(value);
-    };
-    openModal({
-      eyebrow: "NAME YOUR PROFILE",
-      title: "Give this vault a name.",
-      intro: "This name is saved only in this browser and will be linked to the selected folder.",
-      fields: [{
-        id: "vault-name-input",
-        label: "Account name",
-        placeholder: "For example, Personal or Work",
-        value: defaultName,
-        maxLength: 60
-      }],
-      buttons: [
-        { label: "Cancel", action: () => finish(null) },
-        {
-          label: "Save profile",
-          primary: true,
-          action: () => {
-            const name = $("#vault-name-input").value.trim();
-            if (!name) {
-              showModalError("Enter an account name.");
-              return;
-            }
-            finish(name);
-          }
-        }
-      ]
-    });
-  });
-}
-
-async function openVaultSwitcher() {
-  const registry = await readVaultRegistry();
-  const vaults = registry.vaults.filter((vault) => vault.handle);
-  openModal({
-    eyebrow: "YOUR PROFILES",
-    title: "Switch account.",
-    intro: "Choose a saved profile to open its linked vault, or add another local folder.",
-    buttons: [
-      { label: "Choose another folder", primary: true, action: () => { closeModal(); selectVaultFolder(); } },
-      { label: "Cancel", action: closeModal }
-    ]
-  });
-  const body = $("#modal-body");
-  if (!vaults.length) {
-    body.textContent = "No saved profiles yet.";
-    return;
-  }
-  body.replaceChildren();
-  for (const vault of vaults) {
-    const button = document.createElement("button");
-    button.className = "vault-option button button-outline";
-    button.type = "button";
-    button.textContent = vault.name;
-    button.title = `Open ${vault.name}`;
-    button.addEventListener("click", async () => {
-      closeModal();
-      try {
-        if (vault.handle.kind === "server") {
-          await switchVault(vault.handle, vault.id, vault.name);
-          return;
-        }
-        const permission = await vault.handle.requestPermission({ mode: "readwrite" });
-        if (permission !== "granted") throw new Error(`Permission was not granted for ${vault.name}.`);
-        await switchVault(vault.handle, vault.id, vault.name);
-      } catch (error) {
-        showToast(`Could not open ${vault.name}: ${error.message}`);
-      }
-    });
-    body.append(button);
-  }
-}
-
-async function selectVaultFolder() {
-  try {
-    await setupOrConnect();
-  } catch (error) {
-    if (error.name === "AbortError") return;
-    showToast(error.message);
-  }
-}
-
-async function selectVault() {
-  try {
-    await openVaultSwitcher();
-  } catch (error) {
-    showToast(`Could not load saved profiles: ${error.message}`);
-  }
-}
-
 function setStorageStatus(message, connected) {
-  $("#storage-status").textContent = message;
+  $("#storage-status").textContent = state.cloudProfile
+    ? connected ? "Encrypted Supabase sync" : message
+    : message;
   $("#storage-dot").classList.toggle("connected", connected);
   $("#device-dot").classList.toggle("connected", connected);
-  $("#vault-button-label").textContent = connected ? "Switch vault" : "Choose vault";
-  $("#overview-storage-value").textContent = connected ? "Vault active" : "Unavailable";
-}
-
-function updateVaultUI() {
-  const label = state.vaultLabel || DEFAULT_VAULT_LABEL;
-  $("#vault-label").textContent = label;
-  $("#vault-button-label").textContent = "Switch vault";
-  $("#overview-storage-value").textContent = "Vault active";
+  $("#vault-button-label").textContent = state.cloudProfile
+    ? state.cloudProfile.label
+    : connected ? "Choose ID" : "Cloud unavailable";
+  $("#overview-storage-value").textContent = state.cloudProfile
+    ? connected ? "Supabase" : "Sync error"
+    : "Supabase";
 }
 
 function updateIdentityUI() {
   if (!state.data || !state.data.users) return;
   const { deviceId, name } = state.data.users.profile;
-  $("#sidebar-name").textContent = name || "My Cloudless";
+  $("#sidebar-name").textContent = name || state.cloudProfile && state.cloudProfile.label || "My Cloudless";
   $("#sidebar-id").textContent = deviceId;
+  setAvatarElement($("#sidebar-avatar"), name || deviceId, state.data.users.profile.avatarData);
   $("#settings-device-id").textContent = deviceId;
   $("#copy-device-id").disabled = false;
   $("#new-device-id").disabled = false;
+  renderProfileForm();
 }
 
 function setComposerEnabled(enabled) {
-  const canSend = enabled && !!state.data && !!state.activeContactId;
+  const canSend = enabled && !!state.data && !!state.syncKey && !!state.activeContactId &&
+    state.cloudEnabled && navigator.onLine;
   $("#message-input").disabled = !canSend;
   $("#message-form button").disabled = !canSend;
   $("#send-hint").textContent = !state.data
-    ? "Setting up local storage."
+    ? "Sign in to load an encrypted cloud profile."
+    : !state.syncKey
+    ? "Unlock a cloud profile to send messages."
     : !state.activeContactId
       ? "Choose a contact to start messaging."
-      : state.cloudEnabled
-        ? "Messages are sent through Supabase and saved on this device."
-        : state.directory
-          ? `Messages are sent in plain text and saved to ${state.vaultLabel}.`
-          : "Messages are sent in plain text and saved to the active vault.";
+      : !navigator.onLine
+        ? "Connect to the internet to send and sync chats."
+        : "Encrypted messages and chat history sync through Supabase.";
 }
 
 async function configureCloudClient() {
@@ -900,14 +510,485 @@ async function configureCloudClient() {
   state.cloudClient = window.supabase.createClient(config.url, config.publishableKey);
   const { data: authData, error: authError } = await state.cloudClient.auth.getSession();
   if (authError) throw new Error(`Supabase authentication failed: ${authError.message}`);
-  if (!authData.session) {
-    const { error } = await state.cloudClient.auth.signInAnonymously();
-    if (error) throw new Error(`Supabase anonymous sign-in failed: ${error.message}`);
+  let session = authData.session;
+  if (session && session.user.is_anonymous) {
+    const { error } = await state.cloudClient.auth.signOut();
+    if (error) throw new Error(`Could not replace the old anonymous session: ${error.message}`);
+    session = null;
   }
   state.cloudEnabled = true;
-  $("#relay-label").textContent = "Supabase · connecting";
+  $("#relay-label").textContent = "Supabase · account required";
   $("#relay-description").textContent =
-    "Cloud mode sends plain text only to connected recipients. Supabase processes the message transiently; it is not end-to-end encrypted.";
+    "Cloud sync stores encrypted profiles and chat history in Supabase. Message contents are encrypted in your browser.";
+  const { data: authListener } = state.cloudClient.auth.onAuthStateChange((event, session) => {
+    if (event === "SIGNED_IN" && session && !state.accountUserId) {
+      state.accountUserId = session.user.id;
+      window.setTimeout(() => {
+        beginCloudWorkspace().catch((error) => {
+          state.accountUserId = null;
+          showToast(`Could not open your cloud profiles: ${error.message}`);
+        });
+      }, 0);
+    }
+    if (event === "SIGNED_OUT") {
+      state.accountUserId = null;
+      state.data = null;
+      state.syncKey = null;
+      state.cloudProfile = null;
+      setComposerEnabled(false);
+      renderAll();
+      $("#sidebar-name").textContent = "Signed out";
+      $("#sidebar-id").textContent = "Email sign-in required";
+      setAvatarElement($("#sidebar-avatar"), "C");
+      $("#settings-device-id").textContent = "Sign in to load a Cloudless ID";
+      renderProfileForm();
+      window.setTimeout(() => {
+        stopCloudContext().then(openEmailSignInModal)
+          .catch((error) => showToast(`Could not close the cloud profile: ${error.message}`));
+      }, 0);
+    }
+  });
+  state.authListener = authListener;
+  if (session) {
+    state.accountUserId = session.user.id;
+    return true;
+  }
+  return false;
+}
+
+function openCloudStorageModal() {
+  openModal({
+    eyebrow: "CLOUD SYNC",
+    title: "Where are chats saved?",
+    intro: "Cloudless saves and syncs your IDs, contacts, settings and chat history to your Supabase account. Your recovery passphrase encrypts the cloud copy before upload; Supabase is the source of truth.",
+    buttons: [{
+      label: "Continue to secure cloud",
+      primary: true,
+      action: () => {
+        try {
+          localStorage.setItem("cloudless-cloud-notice-v1", "accepted");
+        } catch (error) {
+          console.warn("Could not save the cloud-storage notice preference.", error);
+        }
+        closeModal();
+        openEmailSignInModal();
+      }
+    }]
+  });
+}
+
+function openEmailSignInModal(email = "") {
+  openModal({
+    eyebrow: "YOUR CLOUDLESS ACCOUNT",
+    title: "Sign in with email.",
+    intro: "Use the same email on each browser to access your synced Cloudless IDs and chats. We will email you a secure sign-in link.",
+    fields: [{
+      id: "account-email",
+      label: "Email address",
+      type: "email",
+      placeholder: "you@example.com",
+      value: email
+    }],
+    buttons: [
+      {
+        label: "Send sign-in link",
+        primary: true,
+        action: async () => {
+          const address = $("#account-email").value.trim();
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) {
+            showModalError("Enter a valid email address.");
+            return;
+          }
+          try {
+            const { error } = await state.cloudClient.auth.signInWithOtp({
+              email: address,
+              options: { emailRedirectTo: `${window.location.origin}${window.location.pathname}` }
+            });
+            if (error) throw error;
+            openModal({
+              eyebrow: "CHECK YOUR EMAIL",
+              title: "Your sign-in link is on its way.",
+              intro: `Open the link sent to ${address}. This browser will finish signing in automatically.`,
+              buttons: [{
+                label: "Back to sign in",
+                primary: true,
+                action: () => openEmailSignInModal(address)
+              }]
+            });
+          } catch (error) {
+            showModalError(`Could not send the sign-in link: ${error.message}`);
+          }
+        }
+      }
+    ]
+  });
+}
+
+async function beginCloudWorkspace() {
+  if (!state.cloudClient || !state.accountUserId || state.profileLoadInFlight) return;
+  state.profileLoadInFlight = true;
+  try {
+    const { data: profiles, error } = await state.cloudClient
+      .from("cloud_vaults")
+      .select("device_id,label,salt,iv,ciphertext,revision,updated_at")
+      .order("updated_at", { ascending: false });
+    if (error) throw new Error(`Could not load cloud profiles: ${error.message}`);
+    openCloudProfileChooser(profiles || []);
+  } finally {
+    state.profileLoadInFlight = false;
+  }
+}
+
+function openCloudProfileChooser(profiles) {
+  openModal({
+    eyebrow: "SUPABASE CLOUD",
+    title: "Choose your Cloudless ID.",
+    intro: "Each ID has its own encrypted contacts and chat history. Create more IDs or unlock one already synced to your account.",
+    buttons: [
+      {
+        label: "Create a new ID",
+        primary: true,
+        action: () => openNewCloudProfileModal()
+      },
+      {
+        label: "Sign out",
+        action: async () => {
+          const { error } = await state.cloudClient.auth.signOut();
+          if (error) showModalError(`Could not sign out: ${error.message}`);
+        }
+      }
+    ]
+  });
+  const body = $("#modal-body");
+  if (!profiles.length) {
+    const message = document.createElement("p");
+    message.textContent = "No Cloudless IDs are linked to this email yet. Create your first ID to start syncing.";
+    body.append(message);
+    return;
+  }
+  for (const profile of profiles) {
+    const button = document.createElement("button");
+    button.className = "vault-option button button-outline";
+    button.type = "button";
+    button.textContent = `${profile.label} · ${profile.device_id}`;
+    button.addEventListener("click", () => openUnlockCloudProfile(profile));
+    body.append(button);
+  }
+}
+
+function openUnlockCloudProfile(profile) {
+  openModal({
+    eyebrow: "UNLOCK CLOUD PROFILE",
+    title: profile.label,
+    intro: `Enter this ID's recovery passphrase to decrypt and sync its chat history. ID: ${profile.device_id}`,
+    fields: [{
+      id: "cloud-passphrase",
+      label: "Recovery passphrase",
+      type: "password",
+      placeholder: "Your cloud encryption passphrase"
+    }],
+    buttons: [
+      { label: "Back", action: () => beginCloudWorkspace() },
+      {
+        label: "Unlock and sync",
+        primary: true,
+        action: async () => {
+          try {
+            const passphrase = $("#cloud-passphrase").value;
+            if (!passphrase) throw new Error("Enter the recovery passphrase for this ID.");
+            const key = await deriveCloudKey(passphrase, fromBase64(profile.salt));
+            const data = await decryptCloudData(profile, key);
+            await activateCloudProfile(profile, key, data);
+            closeModal();
+          } catch (error) {
+            showModalError(error.name === "OperationError"
+              ? "That passphrase did not unlock this profile."
+              : error.message);
+          }
+        }
+      }
+    ]
+  });
+}
+
+function openNewCloudProfileModal() {
+  openModal({
+    eyebrow: "CREATE CLOUD ID",
+    title: "Make a new Cloudless ID.",
+    intro: "This creates a separate identity and encrypted cloud history. Keep the recovery passphrase safe; it cannot be reset by email.",
+    fields: [
+      { id: "cloud-profile-name", label: "Profile name", placeholder: "Personal, work, or a nickname", maxLength: 60 },
+      { id: "cloud-passphrase", label: "Recovery passphrase", type: "password", placeholder: "At least 12 characters" },
+      { id: "cloud-passphrase-confirm", label: "Confirm passphrase", type: "password", placeholder: "Enter it again" }
+    ],
+    buttons: [
+      { label: "Back", action: () => beginCloudWorkspace() },
+      {
+        label: "Create and sync",
+        primary: true,
+        action: async () => {
+          const name = $("#cloud-profile-name").value.trim();
+          const passphrase = $("#cloud-passphrase").value;
+          if (!name) {
+            showModalError("Enter a name for this ID.");
+            return;
+          }
+          if (passphrase.length < 12) {
+            showModalError("Use a recovery passphrase with at least 12 characters.");
+            return;
+          }
+          if (passphrase !== $("#cloud-passphrase-confirm").value) {
+            showModalError("The passphrases do not match.");
+            return;
+          }
+          closeModal();
+          try {
+            await createCloudProfile(name, passphrase);
+          } catch (error) {
+            showToast(`Could not create the cloud profile: ${error.message}`);
+            await loadCloudProfilePicker();
+          }
+        }
+      }
+    ]
+  });
+}
+
+async function createCloudIdentity(name) {
+  const identity = createIdentity();
+  identity.profile.name = name;
+  const pair = await crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveBits"]
+  );
+  identity.profile.publicKey = await crypto.subtle.exportKey("jwk", pair.publicKey);
+  identity.profile.privateKey = await crypto.subtle.exportKey("jwk", pair.privateKey);
+  return identity;
+}
+
+async function createCloudProfile(name, passphrase) {
+  if (state.data) await persistData();
+  await stopCloudContext();
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  state.syncKey = await deriveCloudKey(passphrase, salt);
+  state.data = { ...emptyData(), users: await createCloudIdentity(name) };
+  state.cloudProfile = {
+    device_id: state.data.users.profile.deviceId,
+    label: name,
+    salt: toBase64(salt),
+    revision: 0
+  };
+  try {
+    await persistData();
+    await registerCloudDevice();
+    await finishCloudProfileSetup();
+  } catch (error) {
+    state.data = null;
+    state.syncKey = null;
+    state.cloudProfile = null;
+    throw error;
+  }
+}
+
+async function activateCloudProfile(profile, key, data) {
+  if (state.data) await persistData();
+  await stopCloudContext();
+  state.data = data;
+  state.syncKey = key;
+  state.cloudProfile = { ...profile };
+  state.cloudProfile.revision = Number(profile.revision) || 0;
+  state.activeContactId = null;
+  state.cloudAttempts.clear();
+  state.cloudMessagesInFlight.clear();
+  const identity = state.data.users.profile;
+  if (!identity.publicKey || !identity.privateKey) {
+    const upgraded = await createCloudIdentity(identity.name || profile.label);
+    upgraded.profile.deviceId = identity.deviceId;
+    upgraded.profile.createdAt = identity.createdAt || nowIso();
+    state.data.users = upgraded;
+  }
+  await registerCloudDevice();
+  await persistData();
+  await finishCloudProfileSetup();
+}
+
+async function finishCloudProfileSetup() {
+  applyTheme(state.data.settings.theme === "light" ? "light" : "dark");
+  updateIdentityUI();
+  renderAll();
+  $("#relay-label").textContent = "Supabase · syncing";
+  $("#relay-description").textContent =
+    "Your encrypted profile, contacts, settings and chat history sync through Supabase. Message contents are encrypted before sending.";
+  $("#storage-description").textContent = "Cloud sync is enabled. Your browser encrypts this profile before saving it in Supabase.";
+  $("#storage-status").textContent = "Encrypted Supabase sync";
+  $("#vault-label").textContent = state.cloudProfile.label;
+  $("#storage-dot").classList.add("connected");
+  $("#overview-storage-value").textContent = "Supabase";
+  $("#vault-button-label").textContent = state.cloudProfile.label;
+  $("#device-dot").classList.add("connected");
+  setComposerEnabled(true);
+  await subscribeToCloudProfile();
+  await subscribeToPublicProfiles();
+  refreshPublicProfiles().catch((error) => showToast(`Could not load public profiles: ${error.message}`));
+  startPolling();
+  if (state.roomCode || savedRoomCode()) {
+    try {
+      await joinRoom(state.roomCode || savedRoomCode());
+    } catch (error) {
+      reportCloudConnectionError(error);
+    }
+  }
+  showToast(`Cloud sync is ready for ${state.cloudProfile.label}.`);
+}
+
+async function fetchCloudProfile(deviceId) {
+  const { data, error } = await state.cloudClient
+    .from("cloud_vaults")
+    .select("device_id,label,salt,iv,ciphertext,revision,updated_at")
+    .eq("device_id", deviceId)
+    .single();
+  if (error) throw new Error(`Could not refresh the cloud profile: ${error.message}`);
+  return data;
+}
+
+async function saveCloudVault() {
+  if (!state.cloudProfile || !state.syncKey || !state.data) {
+    throw new Error("Unlock a Cloudless cloud profile before saving.");
+  }
+  const profile = state.cloudProfile;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const encrypted = await encryptCloudData(state.data, state.syncKey);
+    const values = {
+      user_id: state.accountUserId,
+      device_id: profile.device_id,
+      label: profile.label,
+      salt: profile.salt,
+      ...encrypted,
+      revision: Number(profile.revision) + 1,
+      updated_at: nowIso()
+    };
+    if (profile.revision === 0) {
+      const { error } = await state.cloudClient.from("cloud_vaults").insert(values);
+      if (!error) {
+        profile.revision = values.revision;
+        return;
+      }
+      if (error.code !== "23505") throw new Error(`Could not save encrypted chat history: ${error.message}`);
+    } else {
+      const { data, error } = await state.cloudClient
+        .from("cloud_vaults")
+        .update(values)
+        .eq("user_id", state.accountUserId)
+        .eq("device_id", profile.device_id)
+        .eq("revision", profile.revision)
+        .select("revision")
+        .maybeSingle();
+      if (error) throw new Error(`Could not sync encrypted chat history: ${error.message}`);
+      if (data) {
+        profile.revision = Number(data.revision);
+        return;
+      }
+    }
+    const remote = await fetchCloudProfile(profile.device_id);
+    const remoteData = await decryptCloudData(remote, state.syncKey);
+    state.data = mergeData(remoteData, state.data);
+    profile.revision = Number(remote.revision);
+  }
+  throw new Error("Cloud profile changed on another device; sync again before editing.");
+}
+
+async function subscribeToCloudProfile() {
+  if (state.profileChannel) {
+    await state.cloudClient.removeChannel(state.profileChannel);
+    state.profileChannel = null;
+  }
+  const deviceId = state.cloudProfile.device_id;
+  const channel = state.cloudClient
+    .channel(`cloud-vault:${deviceId}`)
+    .on("postgres_changes", {
+      event: "UPDATE",
+      schema: "public",
+      table: "cloud_vaults",
+      filter: `device_id=eq.${deviceId}`
+    }, ({ new: row }) => {
+      receiveCloudVaultUpdate(row).catch((error) => showToast(`Cloud sync failed: ${error.message}`));
+    })
+    .subscribe();
+  state.profileChannel = channel;
+}
+
+async function subscribeToPublicProfiles() {
+  const identity = state.data && state.data.users && state.data.users.profile;
+  if (!identity || !state.cloudClient) return;
+  const deviceIds = [...new Set([identity.deviceId, state.activeContactId]
+    .filter((deviceId) => typeof deviceId === "string" && deviceId))].sort();
+  const subscriptionKey = deviceIds.join(",");
+  if (state.publicProfileChannel && subscriptionKey === state.publicProfileSubscriptionKey) return;
+  if (state.publicProfileChannel) {
+    await state.cloudClient.removeChannel(state.publicProfileChannel);
+    state.publicProfileChannel = null;
+  }
+  const channel = state.cloudClient.channel("public-cloudless-profiles");
+  for (const deviceId of deviceIds) {
+    channel.on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "device_public_keys",
+      filter: `device_id=eq.${deviceId}`
+    }, ({ new: row }) => {
+      if (!row || row.device_id !== deviceId) return;
+      state.publicProfiles.set(deviceId, normalizePublicProfile(row));
+      renderAll();
+    });
+  }
+  channel.subscribe((status, error) => {
+      if (["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(status)) {
+        showToast(`Public profile sync is unavailable: ${error && error.message || status}`);
+      }
+    });
+  state.publicProfileChannel = channel;
+  state.publicProfileSubscriptionKey = subscriptionKey;
+}
+
+async function refreshPublicProfiles(deviceIds = null) {
+  if (!state.cloudClient || !state.data) return;
+  const ids = [...new Set((deviceIds || conversationContacts().map((contact) => contact.deviceId))
+    .filter((deviceId) => typeof deviceId === "string" && deviceId))];
+  if (!ids.length) return;
+  await subscribeToPublicProfiles();
+  const { data, error } = await state.cloudClient
+    .from("device_public_keys")
+    .select("device_id,public_name,public_bio,avatar_data")
+    .in("device_id", ids);
+  if (error) throw new Error(`Could not load contact profiles: ${error.message}`);
+  for (const deviceId of ids) state.publicProfiles.set(deviceId, null);
+  for (const row of data || []) {
+    state.publicProfiles.set(row.device_id, normalizePublicProfile(row));
+  }
+  renderAll();
+}
+
+async function receiveCloudVaultUpdate(row) {
+  if (!row || !state.cloudProfile || row.device_id !== state.cloudProfile.device_id ||
+      Number(row.revision) <= Number(state.cloudProfile.revision)) return;
+  const remote = await decryptCloudData(row, state.syncKey);
+  const merged = mergeData(remote, state.data);
+  const changed = JSON.stringify(merged) !== JSON.stringify(remote);
+  state.data = merged;
+  state.cloudProfile.revision = Number(row.revision);
+  applyTheme(state.data.settings.theme === "light" ? "light" : "dark");
+  updateIdentityUI();
+  renderAll();
+  if (changed) await persistData();
+}
+
+async function loadCloudProfilePicker() {
+  try {
+    await beginCloudWorkspace();
+  } catch (error) {
+    showToast(`Could not load cloud IDs: ${error.message}`);
+  }
 }
 
 function normalizeRoomCode(value) {
@@ -971,8 +1052,15 @@ async function connectToRoom(roomCode) {
     };
     if (!state.data.contacts.some((item) => item.deviceId === contact.deviceId)) {
       state.data.contacts.push(contact);
-      persistData().then(renderAll).catch((error) => showToast(`Could not save room peer: ${error.message}`));
-      showToast(`${contact.name} joined the room.`);
+      persistData().then(() => {
+        renderAll();
+        refreshPublicProfiles([contact.deviceId]).catch((error) =>
+          showToast(`Could not load this contact's profile: ${error.message}`));
+        showToast(`${contact.name} joined the room.`);
+      }).catch((error) => {
+        state.data.contacts = state.data.contacts.filter((item) => item.deviceId !== contact.deviceId);
+        showToast(`Could not sync room peer: ${error.message}`);
+      });
     }
   });
   try {
@@ -1020,11 +1108,11 @@ async function announceRoomPeer() {
   });
 }
 
-function openRoomModal(initialRoom = savedRoomCode() || DEFAULT_DEMO_ROOM) {
+function openRoomModal(initialRoom = savedRoomCode()) {
   openModal({
     eyebrow: "LIVE DEMO",
     title: "Join a room.",
-    intro: "Use the same room code on two devices. Guests discover each other automatically; no project setup or device IDs are needed.",
+    intro: "After signing in, use the same room code as another Cloudless user to discover their ID. Room discovery is optional.",
     fields: [{
       id: "room-code-input",
       label: "Room code",
@@ -1034,7 +1122,7 @@ function openRoomModal(initialRoom = savedRoomCode() || DEFAULT_DEMO_ROOM) {
       hint: "Share this short code with the other browser."
     }],
     buttons: [
-      { label: "Use local mode", action: closeModal },
+      { label: "Not now", action: closeModal },
       {
         label: "Join room",
         primary: true,
@@ -1133,7 +1221,9 @@ function showModalError(message) {
 }
 
 function contactName(contact) {
-  return contact.name || contact.deviceId;
+  const savedName = contact.name && contact.name !== contact.deviceId ? contact.name : "";
+  const publicProfile = state.publicProfiles.get(contact.deviceId);
+  return savedName || publicProfile && publicProfile.name || contact.name || contact.deviceId;
 }
 
 function messagesFor(deviceId) {
@@ -1156,14 +1246,40 @@ function avatarLetter(name) {
   return (name || "?").trim().charAt(0).toUpperCase() || "?";
 }
 
+function conversationContacts() {
+  if (!state.data) return [];
+  const conversations = new Map(
+    state.data.contacts
+      .filter((contact) => contact && typeof contact.deviceId === "string")
+      .map((contact) => [contact.deviceId, contact])
+  );
+  const ownDeviceId = state.data.users && state.data.users.profile.deviceId;
+  for (const message of state.data.messages) {
+    if (!message || typeof message !== "object") continue;
+    const deviceId = message.senderId === ownDeviceId
+      ? message.recipientId
+      : message.recipientId === ownDeviceId
+        ? message.senderId
+        : "";
+    if (deviceId && deviceId !== ownDeviceId && !conversations.has(deviceId)) {
+      conversations.set(deviceId, {
+        deviceId,
+        name: deviceId,
+        updatedAt: message.timestamp
+      });
+    }
+  }
+  return [...conversations.values()];
+}
+
 function renderConversations() {
   const list = $("#conversation-list");
   list.replaceChildren();
-  const contacts = state.data ? [...state.data.contacts].sort((a, b) => {
+  const contacts = conversationContacts().sort((a, b) => {
     const aTime = lastMessageFor(a.deviceId)?.timestamp || a.updatedAt || "";
     const bTime = lastMessageFor(b.deviceId)?.timestamp || b.updatedAt || "";
     return Date.parse(bTime) - Date.parse(aTime);
-  }) : [];
+  });
   $("#message-count").textContent = String(contacts.length);
   if (!contacts.length) {
     const empty = document.createElement("div");
@@ -1173,8 +1289,14 @@ function renderConversations() {
     return;
   }
   const query = $("#conversation-search").value.trim().toLowerCase();
-  const filtered = contacts.filter((contact) =>
-    contactName(contact).toLowerCase().includes(query) || contact.deviceId.toLowerCase().includes(query));
+  const filtered = contacts.filter((contact) => {
+    const searchable = [
+      contactName(contact),
+      contact.deviceId,
+      ...messagesFor(contact.deviceId).map((message) => message.body || "")
+    ].join("\n").toLowerCase();
+    return searchable.includes(query);
+  });
   for (const contact of filtered) {
     const message = lastMessageFor(contact.deviceId);
     const button = document.createElement("button");
@@ -1182,7 +1304,8 @@ function renderConversations() {
     button.type = "button";
     const avatar = document.createElement("span");
     avatar.className = "avatar";
-    avatar.textContent = avatarLetter(contactName(contact));
+    const publicProfile = state.publicProfiles.get(contact.deviceId);
+    setAvatarElement(avatar, contactName(contact), publicProfile && publicProfile.avatarData);
     const copy = document.createElement("span");
     copy.className = "conversation-copy";
     const top = document.createElement("span");
@@ -1209,13 +1332,13 @@ function renderConversations() {
 }
 
 function renderChat() {
-  const contact = state.data && state.data.contacts.find((item) => item.deviceId === state.activeContactId);
+  const contact = conversationContacts().find((item) => item.deviceId === state.activeContactId);
   $("#chat-empty").classList.toggle("hidden", !!contact);
   $("#chat-active").classList.toggle("hidden", !contact);
   $("#contact-details").classList.toggle("hidden", !contact || !state.detailsOpen);
   $("#message-layout").classList.toggle("details-open", !!contact && state.detailsOpen);
   $("#chat-info").setAttribute("aria-expanded", String(!!contact && state.detailsOpen));
-  $("#chat-empty-action").textContent = state.data && state.data.contacts.length
+  $("#chat-empty-action").textContent = conversationContacts().length
     ? "Open a conversation"
     : "Add a contact";
   if (!contact) {
@@ -1224,12 +1347,14 @@ function renderChat() {
     setComposerEnabled(!!state.data);
     return;
   }
-  $("#chat-avatar").textContent = avatarLetter(contactName(contact));
+  const publicProfile = state.publicProfiles.get(contact.deviceId);
+  setAvatarElement($("#chat-avatar"), contactName(contact), publicProfile && publicProfile.avatarData);
   $("#chat-name").textContent = contactName(contact);
   $("#chat-id").textContent = contact.deviceId;
-  $("#details-avatar").textContent = avatarLetter(contactName(contact));
+  setAvatarElement($("#details-avatar"), contactName(contact), publicProfile && publicProfile.avatarData);
   $("#details-name").textContent = contactName(contact);
   $("#details-id").textContent = contact.deviceId;
+  $("#details-bio").textContent = publicProfile && publicProfile.bio || "No bio shared.";
   const list = $("#messages");
   const conversationChanged = list.dataset.contactId !== contact.deviceId;
   const wasAtBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
@@ -1299,7 +1424,8 @@ function renderContacts() {
     row.className = "contact-row";
     const avatar = document.createElement("span");
     avatar.className = "avatar";
-    avatar.textContent = avatarLetter(contactName(contact));
+    const publicProfile = state.publicProfiles.get(contact.deviceId);
+    setAvatarElement(avatar, contactName(contact), publicProfile && publicProfile.avatarData);
     const copy = document.createElement("div");
     copy.className = "contact-copy";
     const name = document.createElement("strong");
@@ -1328,6 +1454,128 @@ function renderContacts() {
   }
 }
 
+function updateProfilePreview() {
+  const profile = state.data && state.data.users && state.data.users.profile;
+  if (!profile) {
+    $("#profile-preview-name").textContent = "Sign in to edit your profile";
+    $("#profile-preview-id").textContent = "Your Cloudless ID will appear here.";
+    $("#profile-bio-count").textContent = String($("#profile-bio").value.length);
+    setAvatarElement($("#profile-avatar-preview"), "?", "");
+    $("#profile-avatar-clear").disabled = true;
+    return;
+  }
+  const name = $("#profile-name").value.trim() || profile.name || "My Cloudless";
+  $("#profile-preview-name").textContent = name;
+  $("#profile-preview-id").textContent = profile.deviceId;
+  $("#profile-bio-count").textContent = String($("#profile-bio").value.length);
+  setAvatarElement($("#profile-avatar-preview"), name, state.pendingAvatarData);
+  $("#profile-avatar-clear").disabled = !profile || !state.pendingAvatarData;
+}
+
+function renderProfileForm() {
+  const profile = state.data && state.data.users && state.data.users.profile;
+  const enabled = !!profile && !!state.syncKey && state.cloudEnabled;
+  $("#profile-name").disabled = !enabled;
+  $("#profile-bio").disabled = !enabled;
+  $("#profile-avatar-select").disabled = !enabled;
+  $("#profile-save").disabled = !enabled;
+  if (!profile) {
+    state.pendingAvatarData = "";
+    $("#profile-name").value = "";
+    $("#profile-bio").value = "";
+    $("#profile-preview-name").textContent = "Sign in to edit your profile";
+    $("#profile-preview-id").textContent = "Your Cloudless ID will appear here.";
+  } else {
+    $("#profile-name").value = profile.name || "";
+    $("#profile-bio").value = profile.bio || "";
+    state.pendingAvatarData = profile.avatarData || "";
+  }
+  updateProfilePreview();
+}
+
+async function encodeProfileAvatar(file) {
+  if (!file || !["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+    throw new Error("Choose a JPEG, PNG, or WebP image.");
+  }
+  if (file.size > 5 * 1024 * 1024) throw new Error("Choose an image smaller than 5 MB.");
+  if (typeof createImageBitmap !== "function") {
+    throw new Error("This browser cannot resize profile images.");
+  }
+  const bitmap = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Could not prepare the profile image.");
+    for (const [size, quality] of [[320, 0.82], [256, 0.76], [192, 0.68]]) {
+      const scale = Math.min(1, size / Math.max(bitmap.width, bitmap.height));
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const avatarData = canvas.toDataURL("image/jpeg", quality);
+      if (avatarData.length <= MAX_AVATAR_DATA_LENGTH) return avatarData;
+    }
+    throw new Error("This image is too detailed to fit the profile size limit.");
+  } finally {
+    bitmap.close();
+  }
+}
+
+async function handleProfileAvatarChange(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  try {
+    state.pendingAvatarData = await encodeProfileAvatar(file);
+    updateProfilePreview();
+  } catch (error) {
+    showToast(`Could not use that avatar: ${error.message}`);
+  } finally {
+    event.target.value = "";
+  }
+}
+
+async function saveProfile(event) {
+  event.preventDefault();
+  const profile = state.data && state.data.users && state.data.users.profile;
+  if (!profile) return;
+  const name = $("#profile-name").value.trim();
+  const bio = $("#profile-bio").value.trim();
+  if (!name) {
+    showToast("Enter a display name.");
+    $("#profile-name").focus();
+    return;
+  }
+  if (bio.length > MAX_PROFILE_BIO_LENGTH) {
+    showToast(`Your bio must be ${MAX_PROFILE_BIO_LENGTH} characters or fewer.`);
+    return;
+  }
+  const previous = {
+    name: profile.name,
+    bio: profile.bio,
+    avatarData: profile.avatarData,
+    updatedAt: profile.updatedAt
+  };
+  profile.name = name;
+  profile.bio = bio;
+  profile.avatarData = state.pendingAvatarData;
+  profile.updatedAt = nowIso();
+  let vaultSaved = false;
+  try {
+    await persistData();
+    vaultSaved = true;
+    await registerCloudDevice();
+    updateIdentityUI();
+    renderAll();
+    showToast("Your profile is saved and shared.");
+  } catch (error) {
+    if (!vaultSaved) Object.assign(profile, previous);
+    updateIdentityUI();
+    showToast(vaultSaved
+      ? `Your encrypted profile was saved, but publishing it failed: ${error.message}`
+      : `Could not save your profile: ${error.message}`);
+  }
+}
+
 function renderAll() {
   renderConversations();
   renderChat();
@@ -1341,6 +1589,10 @@ function selectConversation(deviceId) {
   renderConversations();
   renderChat();
   $("#message-input").focus();
+  if (!state.publicProfiles.has(deviceId)) {
+    refreshPublicProfiles([deviceId]).catch((error) =>
+      showToast(`Could not load this contact's profile: ${error.message}`));
+  }
 }
 
 function closeContactDetails() {
@@ -1354,12 +1606,21 @@ function openContactDetailsModal(contact) {
   openModal({
     eyebrow: "CONTACT DETAILS",
     title: contactName(contact),
-    intro: "This contact and its saved name are stored on this device.",
+    intro: "Their public profile is visible to signed-in Cloudless users. Your saved name and chat history stay private.",
     buttons: [
       { label: "Done", action: closeModal },
       { label: "Edit saved name", primary: true, action: () => openEditContactModal(contact.deviceId) }
     ]
   });
+  const publicProfile = state.publicProfiles.get(contact.deviceId);
+  const avatar = document.createElement("div");
+  avatar.className = "avatar details-avatar";
+  setAvatarElement(avatar, contactName(contact), publicProfile && publicProfile.avatarData);
+  $("#modal-body").append(avatar);
+  const bio = document.createElement("p");
+  bio.className = "profile-modal-bio";
+  bio.textContent = publicProfile && publicProfile.bio || "No bio shared.";
+  $("#modal-body").append(bio);
   const identity = document.createElement("div");
   identity.className = "identity-box";
   identity.textContent = contact.deviceId;
@@ -1403,7 +1664,7 @@ function openEditContactModal(deviceId) {
         placeholder: "Enter a name",
         value: contactName(contact),
         maxLength: 60,
-        hint: "This name is saved on this device and can be changed again anytime."
+        hint: "This name is encrypted and synced with your cloud profile."
       }
     ],
     buttons: [
@@ -1441,6 +1702,7 @@ async function saveContactName(deviceId) {
 }
 
 async function saveContactFromModal() {
+  const previousContacts = state.data ? [...state.data.contacts] : [];
   try {
     const name = $("#contact-name-input").value.trim();
     const id = $("#contact-id-input").value.trim().toUpperCase();
@@ -1451,8 +1713,11 @@ async function saveContactFromModal() {
     await persistData();
     closeModal();
     renderAll();
+    refreshPublicProfiles([id]).catch((error) =>
+      showToast(`Could not load this contact's profile: ${error.message}`));
     showToast("Contact added.");
   } catch (error) {
+    if (state.data) state.data.contacts = previousContacts;
     showModalError(error.message);
   }
 }
@@ -1470,7 +1735,7 @@ function createMessagePacket(contact, body) {
 async function sendMessage(event) {
   event.preventDefault();
   const body = $("#message-input").value.trim();
-  const contact = state.data && state.data.contacts.find((item) => item.deviceId === state.activeContactId);
+  const contact = conversationContacts().find((item) => item.deviceId === state.activeContactId);
   if (!body || !contact || !state.data) return;
   if (body.length > MAX_MESSAGE_LENGTH) {
     showToast(`Messages are limited to ${MAX_MESSAGE_LENGTH} characters.`);
@@ -1478,6 +1743,7 @@ async function sendMessage(event) {
   }
   try {
     const packet = createMessagePacket(contact, body);
+    packet.body = await encryptMessageForDevice(packet);
     const record = {
       id: packet.id,
       senderId: packet.senderId,
@@ -1491,7 +1757,13 @@ async function sendMessage(event) {
     };
     state.data.messages.push(record);
     $("#message-input").value = "";
-    await persistData();
+    try {
+      await persistData();
+    } catch (error) {
+      state.data.messages = state.data.messages.filter((message) => message.id !== record.id);
+      $("#message-input").value = body;
+      throw error;
+    }
     renderAll();
     await flushOutbox();
   } catch (error) {
@@ -1500,76 +1772,71 @@ async function sendMessage(event) {
 }
 
 async function flushOutbox() {
-  if (!state.data || !navigator.onLine) return;
+  if (!state.data || !state.cloudProfile || !state.cloudClient || !navigator.onLine) return;
   const pending = state.data.messages.filter((message) => message.packet && (
-    state.cloudEnabled
-      ? (message.status === "queued" || message.deliveryStatus === "pending") &&
-        message.deliveryStatus !== "delivered"
-      : message.status === "queued"
+    (message.status === "queued" || message.deliveryStatus === "pending") &&
+    message.deliveryStatus !== "delivered"
   ));
-  if (state.cloudEnabled) {
-    if (!state.cloudClient) return;
-    const now = Date.now();
-    for (const message of pending) {
-      const lastAttempt = state.cloudAttempts.get(message.id) || 0;
-      if (now - lastAttempt < 15000) continue;
-      state.cloudAttempts.set(message.id, now);
-      try {
-        const { error } = await state.cloudClient
-          .from("message_queue")
-          .upsert({
+  const now = Date.now();
+  for (const message of pending) {
+    const lastAttempt = state.cloudAttempts.get(message.id) || 0;
+    if (now - lastAttempt < 15000) continue;
+    state.cloudAttempts.set(message.id, now);
+    try {
+      const { error } = await state.cloudClient
+        .from("message_queue")
+        .upsert({
           id: message.packet.id,
           sender_id: state.data.users.profile.deviceId,
           recipient_id: message.packet.recipientId,
           message_timestamp: message.packet.timestamp,
           body: message.packet.body
         }, { onConflict: "id", ignoreDuplicates: true });
-        if (error) throw error;
-        message.status = "sent";
-        message.updatedAt = nowIso();
-        await persistData();
-        renderAll();
-      } catch (error) {
-        if (/socket closed:\s*1006|abnormal closure|status:\s*CLOSED|status:\s*TIMED_OUT/i.test(error.message)) {
-          reportCloudConnectionError(error);
-        } else {
-          showToast(`Supabase direct messaging failed: ${error.message}`);
-        }
-      }
-    }
-    await receiveQueuedCloudMessages();
-    return;
-  }
-
-  for (const message of pending) {
-    try {
-      const response = await fetch("/api/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(message.packet)
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || `Relay returned ${response.status}`);
+      if (error) throw error;
+      const previousStatus = message.status;
+      const previousUpdatedAt = message.updatedAt;
       message.status = "sent";
       message.updatedAt = nowIso();
-      await persistData();
+      try {
+        await persistData();
+      } catch (error) {
+        message.status = previousStatus;
+        message.updatedAt = previousUpdatedAt;
+        throw error;
+      }
       renderAll();
     } catch (error) {
-      if (error instanceof TypeError) return;
-      showToast(`Relay could not accept a message: ${error.message}`);
-      return;
+      if (/socket closed:\s*1006|abnormal closure|status:\s*CLOSED|status:\s*TIMED_OUT/i.test(error.message)) {
+        reportCloudConnectionError(error);
+      } else {
+        showToast(`Supabase direct messaging failed: ${error.message}`);
+      }
     }
   }
+  await receiveQueuedCloudMessages();
 }
 
 async function registerCloudDevice() {
-  const { data: userData, error: userError } = await state.cloudClient.auth.getUser();
-  if (userError || !userData.user) throw new Error("Supabase authentication session is unavailable.");
-  const { error } = await state.cloudClient.from("device_profiles").upsert({
-    user_id: userData.user.id,
-    device_id: state.data.users.profile.deviceId
-  });
-  if (error) throw new Error(`Could not register this Cloudless device: ${error.message}`);
+  const identity = state.data.users.profile;
+  const { error: profileError } = await state.cloudClient.from("device_profiles").upsert({
+    user_id: state.accountUserId,
+    device_id: identity.deviceId
+  }, { onConflict: "device_id" });
+  if (profileError) throw new Error(`Could not register this Cloudless ID: ${profileError.message}`);
+  const { error: keyError } = await state.cloudClient.from("device_public_keys").upsert({
+    device_id: identity.deviceId,
+    public_key: identity.publicKey,
+    public_name: identity.name || identity.deviceId,
+    public_bio: identity.bio || "",
+    avatar_data: identity.avatarData || null,
+    updated_at: nowIso()
+  }, { onConflict: "device_id" });
+  if (keyError) throw new Error(`Could not publish the ID's encryption key: ${keyError.message}`);
+  state.publicProfiles.set(identity.deviceId, normalizePublicProfile({
+    public_name: identity.name,
+    public_bio: identity.bio,
+    avatar_data: identity.avatarData
+  }));
 }
 
 async function acknowledgeQueuedCloudMessages(ids) {
@@ -1600,92 +1867,13 @@ async function receiveQueuedCloudMessages() {
   }));
   const acknowledged = [];
   for (const packet of packets) {
-    const before = state.data.messages.length;
     try {
-      await receiveCloudMessage(packet);
+      if (await receiveCloudMessage(packet)) acknowledged.push(packet.id);
     } catch (error) {
-      if (!state.data.messages.some((message) => message.id === packet.id)) throw error;
+      showToast(`Could not save an encrypted message: ${error.message}`);
     }
-    if (state.data.messages.length >= before) acknowledged.push(packet.id);
   }
   await acknowledgeQueuedCloudMessages(acknowledged);
-}
-
-async function acknowledgePackets(deviceId, ids) {
-  if (!ids.length) return;
-  const response = await fetch("/api/ack", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ deviceId, ids })
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || `Relay acknowledgement failed (${response.status})`);
-}
-
-async function receivePackets() {
-  if (!state.data || state.isPolling || !navigator.onLine) return;
-  state.isPolling = true;
-  try {
-    const ownDeviceId = state.data.users.profile.deviceId;
-    const response = await fetch(`/api/poll?deviceId=${encodeURIComponent(ownDeviceId)}`, { cache: "no-store" });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || `Relay returned ${response.status}`);
-    let changed = false;
-    const acknowledgedIds = [];
-    for (const packet of result.packets) {
-      if (!packet || typeof packet.id !== "string" || packet.recipientId !== ownDeviceId) continue;
-      if (state.data.messages.some((message) => message.id === packet.id)) {
-        if (state.directory) {
-          await persistData({ requireUsb: true });
-          acknowledgedIds.push(packet.id);
-        }
-        continue;
-      }
-      try {
-        if (!/^CLD-[A-Z0-9-]{4,80}$/i.test(packet.senderId)) {
-          acknowledgedIds.push(packet.id);
-          continue;
-        }
-        const body = packet.body;
-        if (!body.trim() || body.length > MAX_MESSAGE_LENGTH ||
-            !Number.isFinite(Date.parse(packet.timestamp))) {
-          acknowledgedIds.push(packet.id);
-          continue;
-        }
-        if (!state.data.contacts.some((contact) => contact.deviceId === packet.senderId)) {
-          state.data.contacts.push({
-            deviceId: packet.senderId,
-            name: packet.senderId,
-            updatedAt: nowIso()
-          });
-        }
-        state.data.messages.push({
-          id: packet.id,
-          senderId: packet.senderId,
-          recipientId: packet.recipientId,
-          timestamp: packet.timestamp,
-          body,
-          status: "received",
-          updatedAt: nowIso()
-        });
-        changed = true;
-        acknowledgedIds.push(packet.id);
-      } catch {
-        acknowledgedIds.push(packet.id);
-        showToast("A relay packet was invalid and was discarded.");
-      }
-    }
-    if (changed) await persistData({ requireUsb: true });
-    await acknowledgePackets(ownDeviceId, acknowledgedIds);
-    if (changed) {
-      renderAll();
-      showToast("New message received.");
-    }
-  } catch (error) {
-    if (!(error instanceof TypeError)) showToast(`Relay error: ${error.message}`);
-  } finally {
-    state.isPolling = false;
-  }
 }
 
 async function sendCloudAcknowledgement(packet) {
@@ -1759,39 +1947,57 @@ async function receiveCloudMessage(packet) {
     packet.senderId === ownDeviceId ||
     typeof packet.body !== "string" ||
     !packet.body.trim() ||
-    packet.body.length > MAX_MESSAGE_LENGTH ||
+    packet.body.length > 70000 ||
     !Number.isFinite(Date.parse(packet.timestamp))
   ) {
     showToast("A Supabase message was invalid and was discarded.");
-    return;
+    return false;
   }
 
-  if (state.cloudMessagesInFlight.has(packet.id)) return;
+  if (state.cloudMessagesInFlight.has(packet.id)) return false;
   state.cloudMessagesInFlight.add(packet.id);
   try {
     const alreadySaved = state.data.messages.some((message) => message.id === packet.id);
-    if (!alreadySaved) {
-      if (!state.data.contacts.some((contact) => contact.deviceId === packet.senderId)) {
-        state.data.contacts.push({
-          deviceId: packet.senderId,
-          name: packet.senderId,
-          updatedAt: nowIso()
-        });
-      }
-      state.data.messages.push({
-        id: packet.id,
-        senderId: packet.senderId,
-        recipientId: packet.recipientId,
-        timestamp: packet.timestamp,
-        body: packet.body,
-        status: "received",
+    if (alreadySaved) {
+      await sendCloudAcknowledgement(packet);
+      return true;
+    }
+    const body = await decryptMessageFromDevice(packet);
+    if (!body.trim() || body.length > MAX_MESSAGE_LENGTH) {
+      throw new Error("The decrypted message is empty or exceeds the size limit.");
+    }
+    const addedContact = !state.data.contacts.some((contact) => contact.deviceId === packet.senderId);
+    if (addedContact) {
+      state.data.contacts.push({
+        deviceId: packet.senderId,
+        name: packet.senderId,
         updatedAt: nowIso()
       });
-      renderAll();
-      showToast("New message received.");
     }
-    await persistData();
+    state.data.messages.push({
+      id: packet.id,
+      senderId: packet.senderId,
+      recipientId: packet.recipientId,
+      timestamp: packet.timestamp,
+      body,
+      status: "received",
+      updatedAt: nowIso()
+    });
+    try {
+      await persistData();
+    } catch (error) {
+      state.data.messages = state.data.messages.filter((message) => message.id !== packet.id);
+      if (addedContact) {
+        state.data.contacts = state.data.contacts.filter((contact) => contact.deviceId !== packet.senderId);
+      }
+      throw error;
+    }
+    renderAll();
+    refreshPublicProfiles([packet.senderId]).catch((error) =>
+      showToast(`Could not load this contact's profile: ${error.message}`));
+    showToast("New encrypted message received and synced.");
     await sendCloudAcknowledgement(packet);
+    return true;
   } finally {
     state.cloudMessagesInFlight.delete(packet.id);
   }
@@ -1807,11 +2013,21 @@ async function receiveCloudAcknowledgement(packet) {
     item.packet &&
     item.deliveryStatus !== "delivered");
   if (!message) return;
+  const previousStatus = message.status;
+  const previousDeliveryStatus = message.deliveryStatus;
+  const previousUpdatedAt = message.updatedAt;
   message.status = "sent";
   message.deliveryStatus = "delivered";
   message.updatedAt = nowIso();
   state.cloudAttempts.delete(message.id);
-  await persistData();
+  try {
+    await persistData();
+  } catch (error) {
+    message.status = previousStatus;
+    message.deliveryStatus = previousDeliveryStatus;
+    message.updatedAt = previousUpdatedAt;
+    throw error;
+  }
   renderAll();
 }
 
@@ -1882,7 +2098,7 @@ async function openCloudTransport(deviceId) {
 
 function startPolling() {
   if (state.pollTimer) clearInterval(state.pollTimer);
-  if (state.cloudEnabled) {
+  if (state.cloudEnabled && state.cloudProfile) {
     connectCloudTransport().catch(reportCloudConnectionError);
     flushOutbox();
     state.pollTimer = setInterval(() => {
@@ -1897,14 +2113,7 @@ function startPolling() {
         announceRoomPeer().catch((error) => showToast(`Room announcement failed: ${error.message}`));
       }
     }, 5000);
-    return;
   }
-  receivePackets();
-  flushOutbox();
-  state.pollTimer = setInterval(() => {
-    receivePackets();
-    flushOutbox();
-  }, 3000);
 }
 
 async function copyDeviceId() {
@@ -1932,28 +2141,37 @@ function handleClick(event) {
   if (event.target.closest("#theme-toggle")) toggleTheme();
   const nav = event.target.closest("[data-view]");
   if (nav) switchView(nav.dataset.view);
-  if (event.target.closest("#connect-vault") || event.target.closest("#settings-connect")) selectVault();
+  if (event.target.closest("#connect-vault") || event.target.closest("#settings-connect")) {
+    loadCloudProfilePicker();
+  }
+  if (event.target.closest("#join-room")) openRoomModal(savedRoomCode());
   if (event.target.closest("#new-message")) {
-    if (!state.data || !state.data.contacts.length) {
-      if (!state.data) showToast("Local storage is still starting. Try again in a moment.");
+    const conversations = conversationContacts();
+    if (!state.data || !conversations.length) {
+      if (!state.data) showToast("Sign in and unlock a Cloudless ID first.");
       else openAddContactModal();
       return;
     }
     switchView("messages");
-    if (!state.activeContactId) selectConversation(state.data.contacts[0].deviceId);
+    if (!state.activeContactId) selectConversation(conversations[0].deviceId);
     $("#message-input").focus();
   }
   if (event.target.closest("#chat-empty-action")) {
-    const firstContact = state.data && state.data.contacts[0];
+    const firstContact = conversationContacts()[0];
     if (firstContact) selectConversation(firstContact.deviceId);
     else openAddContactModal();
+  }
+  if (event.target.closest("#profile-avatar-select")) $("#profile-avatar-file").click();
+  if (event.target.closest("#profile-avatar-clear")) {
+    state.pendingAvatarData = "";
+    updateProfilePreview();
   }
   if (event.target.closest("#add-contact") || event.target.closest('[data-action="add-contact"]')) openAddContactModal();
   if (event.target.closest("#modal-close")) closeModal();
   if (event.target.closest("#copy-device-id")) copyDeviceId();
   if (event.target.closest("#new-device-id")) openNewIdentityModal();
   if (event.target.closest("#chat-info") && state.activeContactId) {
-    const contact = state.data.contacts.find((item) => item.deviceId === state.activeContactId);
+    const contact = conversationContacts().find((item) => item.deviceId === state.activeContactId);
     if (window.matchMedia("(max-width: 1200px)").matches) {
       openContactDetailsModal(contact);
     } else {
@@ -1969,22 +2187,14 @@ function handleClick(event) {
   if (event.target.closest("#search-toggle")) $("#search-wrap").classList.toggle("hidden");
 }
 
-async function createLocalSession() {
-  const directory = await getDefaultVaultDirectory();
-  await rememberDefaultVault(directory);
-  await switchVault(directory, DEFAULT_VAULT_ID, DEFAULT_VAULT_LABEL);
-}
-
 async function initialize() {
-  let savedTheme = "dark";
-  try {
-    savedTheme = localStorage.getItem("cloudless-theme") || "dark";
-  } catch (error) {
-    console.warn("Could not restore the saved theme preference.", error);
-  }
-  applyTheme(savedTheme === "dark" ? "dark" : "light");
+  applyTheme("dark");
   document.addEventListener("click", handleClick);
   $("#message-form").addEventListener("submit", sendMessage);
+  $("#profile-form").addEventListener("submit", saveProfile);
+  $("#profile-avatar-file").addEventListener("change", handleProfileAvatarChange);
+  $("#profile-name").addEventListener("input", updateProfilePreview);
+  $("#profile-bio").addEventListener("input", updateProfilePreview);
   $("#message-input").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
@@ -2003,31 +2213,40 @@ async function initialize() {
     if (event.key === "Escape" && !$("#modal-backdrop").classList.contains("hidden")) closeModal();
   });
   window.addEventListener("online", () => {
+    setComposerEnabled(true);
+    if (state.cloudEnabled && state.data) connectCloudTransport().catch(reportCloudConnectionError);
     flushOutbox();
-    receivePackets();
   });
-  $("#settings-device-id").textContent = "Creating device identity…";
+  window.addEventListener("offline", () => {
+    setComposerEnabled(false);
+    $("#relay-label").textContent = "Supabase · offline";
+  });
+  $("#settings-device-id").textContent = "Sign in to load a Cloudless ID";
   setComposerEnabled(false);
   try {
-    await configureCloudClient();
+    const hasSession = await configureCloudClient();
+    if (hasSession) {
+      await beginCloudWorkspace();
+    } else {
+      let noticeAccepted = false;
+      try {
+        noticeAccepted = localStorage.getItem("cloudless-cloud-notice-v1") === "accepted";
+      } catch (error) {
+        console.warn("Could not read the cloud-storage notice preference.", error);
+      }
+      if (noticeAccepted) openEmailSignInModal();
+      else openCloudStorageModal();
+    }
   } catch (error) {
     state.cloudEnabled = false;
     state.cloudClient = null;
-    $("#relay-label").textContent = "Local relay";
-    showToast(`Supabase is unavailable; using local relay. ${error.message}`);
-  }
-  try {
-    await createLocalSession();
-    if (state.cloudEnabled) {
-      try {
-        await joinRoom(savedRoomCode() || DEFAULT_DEMO_ROOM);
-      } catch (error) {
-        reportCloudConnectionError(error);
-      }
-    }
-    openRoomModal(state.roomCode || savedRoomCode() || DEFAULT_DEMO_ROOM);
-  } catch (error) {
-    showToast(`Could not restore local data: ${error.message}`);
+    $("#relay-label").textContent = "Supabase · unavailable";
+    openModal({
+      eyebrow: "CLOUD CONNECTION ERROR",
+      title: "Supabase is unavailable.",
+      intro: `Cloudless requires Supabase to save and sync chats. Check the Supabase URL, publishable key and network, then reload. ${error.message}`,
+      buttons: [{ label: "Reload", primary: true, action: () => window.location.reload() }]
+    });
   }
 }
 
