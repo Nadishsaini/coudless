@@ -1710,3 +1710,33 @@ body,
   .header-actions { gap: 6px; }
   .header-actions .button { min-height: 35px; padding: 0 10px; font-size: 10px; }
 }
+
+
+.modal.modal-welcome-open {
+    width: min(100%, 720px);
+    max-height: min(900px, calc(100vh - 40px));
+    max-height: min(900px, calc(100dvh - 40px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.modal-welcome {
+    margin-bottom: 22px;
+    padding: 18px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface-soft);
+    color: var(--text);
+    font-size: 12px;
+    line-height: 1.65;
+}
+.modal-welcome h2 { margin: 0 0 12px; font-size: 25px; }
+.modal-welcome p { margin: 0 0 12px; }
+.modal-welcome .modal-welcome-lead { margin-bottom: 6px; }
+.modal-welcome ul { display: grid; gap: 7px; margin: 0 0 12px; padding-left: 20px; }
+.modal-welcome-outro { margin-bottom: 0 !important; }
+
+@media (max-width: 760px) {
+  .modal.modal-welcome-open { max-height: min(900px, calc(100dvh - 24px)); }
+  .modal-welcome { padding: 15px; font-size: 11px; }
+  .modal-welcome h2 { font-size: 22px; }
+}
