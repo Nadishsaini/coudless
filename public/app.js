@@ -1,8 +1,10 @@
-const APP_BUILD = "cloud-cloud-only-7";
+const APP_BUILD = "cloud-cloud-only-8";
 const MAX_MESSAGE_LENGTH = 10000;
 const MAX_MESSAGE_PACKET_LENGTH = 250000;
 const MAX_PROFILE_BIO_LENGTH = 190;
+const MAX_PROFILE_STATUS_LENGTH = 80;
 const MAX_AVATAR_DATA_LENGTH = 150000;
+const PRESENCE_IDLE_AFTER_MS = 5 * 60 * 1000;
 const MAX_GROUP_MEMBERS = 100;
 const GROUP_PROTOCOL = "cloudless-group";
 const GROUP_PACKET_PREFIX = "CLOUDLESS_GROUP_V1:";
@@ -32,6 +34,11 @@ const state = {
   profileChannel: null,
   publicProfileChannel: null,
   publicProfileSubscriptionKey: "",
+  presenceChannel: null,
+  presenceTimer: null,
+  lastPresenceActivity: 0,
+  presenceIdle: false,
+  presenceById: new Map(),
   publicProfiles: new Map(),
   pendingAvatarData: "",
   pendingGroupAvatarData: "",
@@ -298,6 +305,91 @@ function newId() {
   return crypto.randomUUID();
 }
 
+function openRememberedDeviceDatabase() {
+  if (!window.indexedDB) throw new Error("This browser does not support secure device memory.");
+  return new Promise((resolve, reject) => {
+    const request = window.indexedDB.open("cloudless-trusted-devices", 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains("profiles")) {
+        request.result.createObjectStore("profiles", { keyPath: "userId" });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(new Error(
+      "Could not open trusted-device storage: " + (request.error && request.error.message || "unknown error")
+    ));
+    request.onblocked = () => reject(new Error("Trusted-device storage is blocked by another tab."));
+  });
+}
+
+async function getRememberedDeviceProfile(userId) {
+  const database = await openRememberedDeviceDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction("profiles", "readonly");
+    const request = transaction.objectStore("profiles").get(userId);
+    let profile = null;
+    request.onsuccess = () => {
+      profile = request.result || null;
+    };
+    request.onerror = () => {
+      database.close();
+      reject(new Error("Could not read trusted-device storage: " + (request.error && request.error.message || "unknown error")));
+    };
+    transaction.oncomplete = () => {
+      database.close();
+      resolve(profile);
+    };
+    transaction.onerror = () => {
+      database.close();
+      reject(new Error("Could not read trusted-device storage: " + (transaction.error && transaction.error.message || "unknown error")));
+    };
+    transaction.onabort = () => {
+      database.close();
+      reject(new Error("Reading trusted-device storage was cancelled."));
+    };
+  });
+}
+
+async function saveRememberedDeviceProfile(userId, deviceId, syncKey) {
+  const database = await openRememberedDeviceDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction("profiles", "readwrite");
+    transaction.objectStore("profiles").put({ userId, deviceId, syncKey });
+    transaction.oncomplete = () => {
+      database.close();
+      resolve();
+    };
+    transaction.onerror = () => {
+      database.close();
+      reject(new Error("Could not remember this device: " + (transaction.error && transaction.error.message || "unknown error")));
+    };
+    transaction.onabort = () => {
+      database.close();
+      reject(new Error("Saving trusted-device information was cancelled."));
+    };
+  });
+}
+
+async function clearRememberedDeviceProfile(userId) {
+  const database = await openRememberedDeviceDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction("profiles", "readwrite");
+    transaction.objectStore("profiles").delete(userId);
+    transaction.oncomplete = () => {
+      database.close();
+      resolve();
+    };
+    transaction.onerror = () => {
+      database.close();
+      reject(new Error("Could not forget this device: " + (transaction.error && transaction.error.message || "unknown error")));
+    };
+    transaction.onabort = () => {
+      database.close();
+      reject(new Error("Removing trusted-device information was cancelled."));
+    };
+  });
+}
+
 function normalizeData(data) {
   const users = data && data.users && data.users.profile
     ? {
@@ -306,6 +398,9 @@ function normalizeData(data) {
         name: typeof data.users.profile.name === "string" ? data.users.profile.name.slice(0, 60) : "",
         bio: typeof data.users.profile.bio === "string"
           ? data.users.profile.bio.slice(0, MAX_PROFILE_BIO_LENGTH)
+          : "",
+        statusText: typeof data.users.profile.statusText === "string"
+          ? data.users.profile.statusText.trim().slice(0, MAX_PROFILE_STATUS_LENGTH)
           : "",
         avatarData: isValidAvatarData(data.users.profile.avatarData) ? data.users.profile.avatarData : ""
       }
@@ -426,6 +521,7 @@ function createIdentity() {
       deviceId,
       name: "My Cloudless",
       bio: "",
+      statusText: "",
       avatarData: "",
       createdAt,
       updatedAt: createdAt
@@ -474,6 +570,17 @@ async function stopCloudContext() {
     state.publicProfileChannel = null;
   }
   state.publicProfileSubscriptionKey = "";
+  if (state.presenceTimer) {
+    clearTimeout(state.presenceTimer);
+    state.presenceTimer = null;
+  }
+  if (state.presenceChannel && state.cloudClient) {
+    await state.cloudClient.removeChannel(state.presenceChannel);
+    state.presenceChannel = null;
+  }
+  state.presenceById.clear();
+  state.lastPresenceActivity = 0;
+  state.presenceIdle = false;
   state.roomConnecting = null;
   for (const channel of state.cloudEventChannels.values()) {
     if (state.cloudClient) await state.cloudClient.removeChannel(channel);
@@ -494,6 +601,97 @@ async function stopCloudContext() {
   state.cloudProfile = null;
   state.syncKey = null;
   state.saving = Promise.resolve();
+}
+
+function updatePresenceDirectory(channel) {
+  if (state.presenceChannel !== channel) return;
+  const next = new Map();
+  for (const [presenceKey, entries] of Object.entries(channel.presenceState())) {
+    for (const entry of entries) {
+      const deviceId = typeof entry.deviceId === "string" ? entry.deviceId : presenceKey;
+      if (!isValidDeviceId(deviceId)) continue;
+      const currentPresence = {
+        deviceId,
+        name: typeof entry.name === "string" ? entry.name.slice(0, 60) : deviceId,
+        activity: entry.activity === "idle" ? "idle" : "online",
+        inRoom: entry.inRoom === true,
+        statusText: typeof entry.statusText === "string"
+          ? entry.statusText.slice(0, MAX_PROFILE_STATUS_LENGTH)
+          : ""
+      };
+      const current = next.get(deviceId);
+      const priority = (value) => value.inRoom ? 0 : value.activity === "online" ? 1 : 2;
+      if (!current || priority(currentPresence) < priority(current)) next.set(deviceId, currentPresence);
+    }
+  }
+  state.presenceById = next;
+  renderAll();
+}
+
+async function startPresence() {
+  if (!state.data || !state.cloudClient || !state.accountUserId) return;
+  if (state.presenceChannel) {
+    await state.cloudClient.removeChannel(state.presenceChannel);
+    state.presenceChannel = null;
+  }
+  const channel = state.cloudClient.channel("cloudless-global-presence-v1", {
+    config: { private: true, presence: { key: state.data.users.profile.deviceId } }
+  });
+  channel.on("presence", { event: "sync" }, () => updatePresenceDirectory(channel));
+  channel.on("presence", { event: "join" }, () => updatePresenceDirectory(channel));
+  channel.on("presence", { event: "leave" }, () => updatePresenceDirectory(channel));
+  state.presenceChannel = channel;
+  state.lastPresenceActivity = Date.now();
+  state.presenceIdle = false;
+  channel.subscribe((status, error) => {
+    if (status === "SUBSCRIBED") {
+      publishPresence(channel).then(schedulePresenceIdle)
+        .catch((presenceError) => showToast("Could not publish live presence: " + presenceError.message));
+    } else if (["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(status)) {
+      showToast("Live presence is unavailable: " + (error && error.message || status));
+    }
+  });
+}
+
+function schedulePresenceIdle() {
+  if (state.presenceTimer) clearTimeout(state.presenceTimer);
+  if (!state.presenceChannel) return;
+  const remaining = Math.max(
+    0,
+    PRESENCE_IDLE_AFTER_MS - (Date.now() - state.lastPresenceActivity)
+  );
+  state.presenceTimer = setTimeout(() => {
+    if (Date.now() - state.lastPresenceActivity < PRESENCE_IDLE_AFTER_MS) {
+      schedulePresenceIdle();
+      return;
+    }
+    state.presenceIdle = true;
+    publishPresence().catch((error) => showToast("Could not update your idle status: " + error.message));
+  }, remaining);
+}
+
+function notePresenceActivity() {
+  if (!state.presenceChannel) return;
+  state.lastPresenceActivity = Date.now();
+  const wasIdle = state.presenceIdle;
+  state.presenceIdle = false;
+  schedulePresenceIdle();
+  if (wasIdle) {
+    publishPresence().catch((error) => showToast("Could not update your online status: " + error.message));
+  }
+}
+
+async function publishPresence(channel = state.presenceChannel) {
+  if (!channel || channel !== state.presenceChannel || !state.data) return;
+  const profile = state.data.users.profile;
+  const result = await channel.track({
+    deviceId: profile.deviceId,
+    name: profile.name || state.cloudProfile && state.cloudProfile.label || profile.deviceId,
+    activity: state.presenceIdle ? "idle" : "online",
+    inRoom: !!state.roomChannel,
+    statusText: profile.statusText || ""
+  });
+  if (result !== "ok") throw new Error("Realtime returned " + result + " while publishing presence.");
 }
 
 function setStorageStatus(message, connected) {
@@ -575,15 +773,24 @@ async function configureCloudClient() {
   const { data: authListener } = state.cloudClient.auth.onAuthStateChange((event, session) => {
     if (event === "SIGNED_IN" && session && !state.accountUserId) {
       state.accountUserId = session.user.id;
-      window.setTimeout(() => {
-        beginCloudWorkspace().catch((error) => {
+      window.setTimeout(async () => {
+        try {
+          const restored = await restoreRememberedWorkspace();
+          if (!restored) await beginCloudWorkspace();
+        } catch (error) {
           state.accountUserId = null;
           showToast(`Could not open your cloud profiles: ${error.message}`);
-        });
+        }
       }, 0);
     }
     if (event === "SIGNED_OUT") {
+      const signedOutUserId = state.accountUserId;
+      if (signedOutUserId) {
+        clearRememberedDeviceProfile(signedOutUserId).catch((error) =>
+          showToast(`Could not forget this device: ${error.message}`));
+      }
       state.accountUserId = null;
+      document.body.classList.remove("workspace-ready");
       state.data = null;
       state.activeContactId = null;
       state.activeGroupId = null;
@@ -597,7 +804,7 @@ async function configureCloudClient() {
       $("#settings-device-id").textContent = "Sign in to load a Cloudless ID";
       renderProfileForm();
       window.setTimeout(() => {
-        stopCloudContext().then(openEmailSignInModal)
+        stopCloudContext().then(closeModal)
           .catch((error) => showToast(`Could not close the cloud profile: ${error.message}`));
       }, 0);
     }
@@ -610,33 +817,11 @@ async function configureCloudClient() {
   return false;
 }
 
-function openCloudStorageModal() {
-  openModal({
-    eyebrow: "CLOUD SYNC",
-    title: "Where are chats saved?",
-    intro: "Cloudless saves and syncs your IDs, contacts, settings and chat history to your Supabase account. Your recovery passphrase encrypts the cloud copy before upload; Supabase is the source of truth.",
-    buttons: [{
-      label: "Continue to secure cloud",
-      primary: true,
-      action: () => {
-        try {
-          localStorage.setItem("cloudless-cloud-notice-v1", "accepted");
-        } catch (error) {
-          console.warn("Could not save the cloud-storage notice preference.", error);
-        }
-        closeModal();
-        openEmailSignInModal();
-      }
-    }]
-  });
-}
-
 function openEmailSignInModal(email = "") {
   openModal({
     eyebrow: "YOUR CLOUDLESS ACCOUNT",
     title: "Sign in with email.",
     intro: "Use the same email on each browser to access your synced Cloudless IDs and chats. We will email you a secure sign-in link.",
-    welcome: true,
     fields: [{
       id: "account-email",
       label: "Email address",
@@ -694,6 +879,28 @@ async function beginCloudWorkspace() {
   }
 }
 
+async function restoreRememberedWorkspace() {
+  if (!state.accountUserId) return false;
+  const remembered = await getRememberedDeviceProfile(state.accountUserId);
+  if (!remembered) return false;
+  if (!isValidDeviceId(remembered.deviceId) || !remembered.syncKey) {
+    await clearRememberedDeviceProfile(state.accountUserId);
+    showToast("Saved device details are invalid. Unlock your Cloudless ID again.");
+    return false;
+  }
+  const profile = await fetchCloudProfile(remembered.deviceId);
+  let data;
+  try {
+    data = await decryptCloudData(profile, remembered.syncKey);
+  } catch (error) {
+    await clearRememberedDeviceProfile(state.accountUserId);
+    showToast("This device could not unlock the saved ID. Please unlock it again: " + error.message);
+    return false;
+  }
+  await activateCloudProfile(profile, remembered.syncKey, data, true);
+  return true;
+}
+
 function openCloudProfileChooser(profiles) {
   openModal({
     eyebrow: "SUPABASE CLOUD",
@@ -742,6 +949,7 @@ function openUnlockCloudProfile(profile) {
       type: "password",
       placeholder: "Your cloud encryption passphrase"
     }],
+    rememberDevice: true,
     buttons: [
       { label: "Back", action: () => beginCloudWorkspace() },
       {
@@ -751,9 +959,10 @@ function openUnlockCloudProfile(profile) {
           try {
             const passphrase = $("#cloud-passphrase").value;
             if (!passphrase) throw new Error("Enter the recovery passphrase for this ID.");
+            const rememberDevice = $("#remember-device").checked;
             const key = await deriveCloudKey(passphrase, fromBase64(profile.salt));
             const data = await decryptCloudData(profile, key);
-            await activateCloudProfile(profile, key, data);
+            await activateCloudProfile(profile, key, data, rememberDevice);
             closeModal();
           } catch (error) {
             showModalError(error.name === "OperationError"
@@ -776,6 +985,7 @@ function openNewCloudProfileModal() {
       { id: "cloud-passphrase", label: "Recovery passphrase", type: "password", placeholder: "At least 12 characters" },
       { id: "cloud-passphrase-confirm", label: "Confirm passphrase", type: "password", placeholder: "Enter it again" }
     ],
+    rememberDevice: true,
     buttons: [
       { label: "Back", action: () => beginCloudWorkspace() },
       {
@@ -796,9 +1006,10 @@ function openNewCloudProfileModal() {
             showModalError("The passphrases do not match.");
             return;
           }
+          const rememberDevice = $("#remember-device").checked;
           closeModal();
           try {
-            await createCloudProfile(name, passphrase);
+            await createCloudProfile(name, passphrase, rememberDevice);
           } catch (error) {
             showToast(`Could not create the cloud profile: ${error.message}`);
             await loadCloudProfilePicker();
@@ -822,7 +1033,7 @@ async function createCloudIdentity(name) {
   return identity;
 }
 
-async function createCloudProfile(name, passphrase) {
+async function createCloudProfile(name, passphrase, rememberDevice) {
   if (state.data) await persistData();
   await stopCloudContext();
   const salt = crypto.getRandomValues(new Uint8Array(16));
@@ -837,6 +1048,7 @@ async function createCloudProfile(name, passphrase) {
   try {
     await persistData();
     await registerCloudDevice();
+    await storeDeviceTrust(rememberDevice, state.cloudProfile.device_id, state.syncKey);
     await finishCloudProfileSetup();
   } catch (error) {
     state.data = null;
@@ -846,7 +1058,7 @@ async function createCloudProfile(name, passphrase) {
   }
 }
 
-async function activateCloudProfile(profile, key, data) {
+async function activateCloudProfile(profile, key, data, rememberDevice) {
   if (state.data) await persistData();
   await stopCloudContext();
   state.data = data;
@@ -866,10 +1078,25 @@ async function activateCloudProfile(profile, key, data) {
   }
   await registerCloudDevice();
   await persistData();
+  await storeDeviceTrust(rememberDevice, profile.device_id, key);
   await finishCloudProfileSetup();
 }
 
+async function storeDeviceTrust(rememberDevice, deviceId, syncKey) {
+  if (!state.accountUserId) return;
+  try {
+    if (rememberDevice) {
+      await saveRememberedDeviceProfile(state.accountUserId, deviceId, syncKey);
+    } else {
+      await clearRememberedDeviceProfile(state.accountUserId);
+    }
+  } catch (error) {
+    showToast("Could not update this device's remember preference: " + error.message);
+  }
+}
+
 async function finishCloudProfileSetup() {
+  document.body.classList.add("workspace-ready");
   applyTheme(state.data.settings.theme === "light" ? "light" : "dark");
   updateIdentityUI();
   renderAll();
@@ -887,6 +1114,7 @@ async function finishCloudProfileSetup() {
   await subscribeToCloudProfile();
   await subscribeToPublicProfiles();
   refreshPublicProfiles().catch((error) => showToast(`Could not load public profiles: ${error.message}`));
+  startPresence().catch((error) => showToast(`Could not start live presence: ${error.message}`));
   startPolling();
   if (state.roomCode || savedRoomCode()) {
     try {
@@ -1037,6 +1265,7 @@ async function receiveCloudVaultUpdate(row) {
   applyTheme(state.data.settings.theme === "light" ? "light" : "dark");
   updateIdentityUI();
   renderAll();
+  publishPresence().catch((error) => showToast("Could not update your live status: " + error.message));
   if (changed) await persistData();
 }
 
@@ -1129,7 +1358,11 @@ async function connectToRoom(roomCode) {
           resolve();
         } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
           clearTimeout(timeout);
-          if (state.roomChannel === channel) state.roomChannel = null;
+          if (state.roomChannel === channel) {
+            state.roomChannel = null;
+            publishPresence().catch((presenceError) =>
+              showToast("Could not update your room presence: " + presenceError.message));
+          }
           reject(new Error(error && error.message || `Room status: ${status}`));
         }
       });
@@ -1140,6 +1373,7 @@ async function connectToRoom(roomCode) {
   }
   state.roomCode = normalized;
   state.roomChannel = channel;
+  publishPresence().catch((error) => showToast("Could not update your room presence: " + error.message));
   saveRoomCode(normalized);
   $("#relay-label").textContent = `Demo room · ${normalized}`;
   await channel.send({
@@ -1223,12 +1457,10 @@ function switchView(view) {
   $("#page-title").textContent = view[0].toUpperCase() + view.slice(1);
 }
 
-function openModal({ eyebrow, title, intro, fields = [], buttons = [], welcome = false }) {
+function openModal({ eyebrow, title, intro, fields = [], buttons = [], rememberDevice = false }) {
   $("#modal-eyebrow").textContent = eyebrow;
   $("#modal-title").textContent = title;
   $("#modal-intro").textContent = intro;
-  $("#modal-welcome").classList.toggle("hidden", !welcome);
-  $(".modal").classList.toggle("modal-welcome-open", welcome);
   $("#modal-error").classList.add("hidden");
   const body = $("#modal-body");
   body.replaceChildren();
@@ -1255,6 +1487,22 @@ function openModal({ eyebrow, title, intro, fields = [], buttons = [], welcome =
     }
     body.append(wrapper);
   }
+  if (rememberDevice) {
+    const option = document.createElement("label");
+    option.className = "remember-device-option";
+    const checkbox = document.createElement("input");
+    checkbox.id = "remember-device";
+    checkbox.type = "checkbox";
+    checkbox.checked = true;
+    const description = document.createElement("span");
+    const title = document.createElement("strong");
+    title.textContent = "Remember this device";
+    const detail = document.createElement("small");
+    detail.textContent = "Skip sign-in and passphrase next time on this browser. Sign out to forget it.";
+    description.append(title, detail);
+    option.append(checkbox, description);
+    body.append(option);
+  }
   const actions = $("#modal-actions");
   actions.replaceChildren();
   for (const button of buttons) {
@@ -1267,7 +1515,7 @@ function openModal({ eyebrow, title, intro, fields = [], buttons = [], welcome =
   }
   $("#modal-backdrop").classList.remove("hidden");
   const firstInput = body.querySelector("input, textarea");
-  if (firstInput && !welcome) firstInput.focus();
+  if (firstInput) firstInput.focus();
 }
 
 function closeModal() {
@@ -1446,6 +1694,7 @@ function renderConversations() {
       bio.textContent = publicProfile.bio;
       copy.append(bio);
     }
+    if (!isGroup) copy.append(createPresenceIndicator(state.presenceById.get(entry.id)));
     const preview = document.createElement("span");
     preview.className = "conversation-preview";
     preview.textContent = message
@@ -1596,6 +1845,7 @@ function renderContacts() {
     } else {
       copy.append(name);
     }
+    copy.append(createPresenceIndicator(state.presenceById.get(contact.deviceId)));
     const id = document.createElement("span");
     id.className = "contact-id";
     id.textContent = contact.deviceId;
@@ -1617,6 +1867,77 @@ function renderContacts() {
     renameButton.addEventListener("click", () => openEditContactModal(contact.deviceId));
     actions.append(messageButton, renameButton);
     row.append(avatar, copy, actions);
+    list.append(row);
+  }
+}
+
+function presenceLabel(presence) {
+  if (!presence) return "Offline";
+  if (presence.inRoom) return "In a Discovery Room";
+  return presence.activity === "idle" ? "Idle" : "Online";
+}
+
+function createPresenceIndicator(presence) {
+  const indicator = document.createElement("span");
+  indicator.className = "contact-presence";
+  const dot = document.createElement("span");
+  const variant = !presence
+    ? ""
+    : presence.inRoom
+      ? "in-room"
+      : presence.activity === "idle"
+        ? "idle"
+        : "online";
+  dot.className = "presence-dot" + (variant ? " " + variant : "");
+  dot.setAttribute("aria-hidden", "true");
+  const label = document.createElement("span");
+  label.textContent = presenceLabel(presence);
+  indicator.append(dot, label);
+  if (presence && presence.statusText) {
+    const status = document.createElement("span");
+    status.className = "presence-custom";
+    status.textContent = "· " + presence.statusText;
+    indicator.append(status);
+  }
+  return indicator;
+}
+
+function renderPresenceDirectory() {
+  const list = $("#presence-list");
+  if (!list) return;
+  list.replaceChildren();
+  const ownDeviceId = state.data && state.data.users.profile.deviceId;
+  const people = [...state.presenceById.values()]
+    .filter((presence) => presence.deviceId !== ownDeviceId)
+    .sort((a, b) => {
+      const priority = (presence) => presence.inRoom ? 0 : presence.activity === "online" ? 1 : 2;
+      return priority(a) - priority(b) || a.name.localeCompare(b.name);
+    });
+  $("#presence-count").textContent = String(people.length);
+  if (!people.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-presence";
+    empty.textContent = "No one is live right now. Invite someone with their Cloudless ID.";
+    list.append(empty);
+    return;
+  }
+  for (const presence of people) {
+    const row = document.createElement("div");
+    row.className = "presence-row";
+    const copy = document.createElement("div");
+    copy.className = "presence-copy";
+    const name = document.createElement("strong");
+    name.textContent = presence.name || presence.deviceId;
+    const meta = document.createElement("span");
+    meta.className = "presence-meta";
+    const stateLabel = createPresenceIndicator(presence);
+    stateLabel.className = "presence-state";
+    meta.append(stateLabel);
+    const id = document.createElement("span");
+    id.textContent = presence.deviceId;
+    meta.append(id);
+    copy.append(name, meta);
+    row.append(copy);
     list.append(row);
   }
 }
@@ -1644,17 +1965,20 @@ function renderProfileForm() {
   const enabled = !!profile && !!state.syncKey && state.cloudEnabled;
   $("#profile-name").disabled = !enabled;
   $("#profile-bio").disabled = !enabled;
+  $("#profile-status").disabled = !enabled;
   $("#profile-avatar-select").disabled = !enabled;
   $("#profile-save").disabled = !enabled;
   if (!profile) {
     state.pendingAvatarData = "";
     $("#profile-name").value = "";
     $("#profile-bio").value = "";
+    $("#profile-status").value = "";
     $("#profile-preview-name").textContent = "Sign in to edit your profile";
     $("#profile-preview-id").textContent = "Your Cloudless ID will appear here.";
   } else {
     $("#profile-name").value = profile.name || "";
     $("#profile-bio").value = profile.bio || "";
+    $("#profile-status").value = profile.statusText || "";
     state.pendingAvatarData = profile.avatarData || "";
   }
   updateProfilePreview();
@@ -1707,6 +2031,7 @@ async function saveProfile(event) {
   if (!profile) return;
   const name = $("#profile-name").value.trim();
   const bio = $("#profile-bio").value.trim();
+  const statusText = $("#profile-status").value.trim();
   if (!name) {
     showToast("Enter a display name.");
     $("#profile-name").focus();
@@ -1716,14 +2041,20 @@ async function saveProfile(event) {
     showToast(`Your bio must be ${MAX_PROFILE_BIO_LENGTH} characters or fewer.`);
     return;
   }
+  if (statusText.length > MAX_PROFILE_STATUS_LENGTH) {
+    showToast("Your status must be " + MAX_PROFILE_STATUS_LENGTH + " characters or fewer.");
+    return;
+  }
   const previous = {
     name: profile.name,
     bio: profile.bio,
+    statusText: profile.statusText,
     avatarData: profile.avatarData,
     updatedAt: profile.updatedAt
   };
   profile.name = name;
   profile.bio = bio;
+  profile.statusText = statusText;
   profile.avatarData = state.pendingAvatarData;
   profile.updatedAt = nowIso();
   let vaultSaved = false;
@@ -1733,6 +2064,7 @@ async function saveProfile(event) {
     await registerCloudDevice();
     updateIdentityUI();
     renderAll();
+    publishPresence().catch((error) => showToast("Could not update your live status: " + error.message));
     showToast("Your profile is saved and shared.");
   } catch (error) {
     if (!vaultSaved) Object.assign(profile, previous);
@@ -1747,6 +2079,7 @@ function renderAll() {
   renderConversations();
   renderChat();
   renderContacts();
+  renderPresenceDirectory();
   $("#overview-contact-count").textContent = String(state.data ? state.data.contacts.length : 0);
   const logicalMessages = new Set((state.data ? state.data.messages : [])
     .filter((message) => message && message.kind !== "group_invite")
@@ -2836,6 +3169,10 @@ function handleClick(event) {
 async function initialize() {
   applyTheme("dark");
   document.addEventListener("click", handleClick);
+  $("#landing-sign-in").addEventListener("click", () => openEmailSignInModal());
+  $("#landing-sign-in-hero").addEventListener("click", () => openEmailSignInModal());
+  document.addEventListener("pointerdown", notePresenceActivity, { passive: true });
+  document.addEventListener("keydown", notePresenceActivity);
   $("#message-form").addEventListener("submit", sendMessage);
   $("#profile-form").addEventListener("submit", saveProfile);
   $("#profile-avatar-file").addEventListener("change", handleProfileAvatarChange);
@@ -2861,6 +3198,7 @@ async function initialize() {
   window.addEventListener("online", () => {
     setComposerEnabled(true);
     if (state.cloudEnabled && state.data) connectCloudTransport().catch(reportCloudConnectionError);
+    notePresenceActivity();
     flushOutbox();
   });
   window.addEventListener("offline", () => {
@@ -2872,16 +3210,8 @@ async function initialize() {
   try {
     const hasSession = await configureCloudClient();
     if (hasSession) {
-      await beginCloudWorkspace();
-    } else {
-      let noticeAccepted = false;
-      try {
-        noticeAccepted = localStorage.getItem("cloudless-cloud-notice-v1") === "accepted";
-      } catch (error) {
-        console.warn("Could not read the cloud-storage notice preference.", error);
-      }
-      if (noticeAccepted) openEmailSignInModal();
-      else openCloudStorageModal();
+      const restored = await restoreRememberedWorkspace();
+      if (!restored) await beginCloudWorkspace();
     }
   } catch (error) {
     state.cloudEnabled = false;
