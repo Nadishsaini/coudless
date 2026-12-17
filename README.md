@@ -31,16 +31,25 @@ account's Cloudless IDs. One email account can hold multiple independent IDs;
 use **Switch Cloudless ID** to change profiles or **Create new ID** in Settings
 to add another. Each ID has its own contacts, settings and conversation history.
 
-On first use, Cloudless explains that chats are saved to Supabase. Each ID has
-a separate recovery passphrase. The browser derives an encryption key from it
-with PBKDF2 and encrypts the private profile and chat history before syncing
-them. The passphrase is never sent to Supabase. Keep it safe: losing it means
-the encrypted cloud profile cannot be recovered, even with access to the email
-account.
+New visitors see a focused welcome and email sign-in screen; the messaging
+workspace stays hidden until an ID is created or unlocked and its encryption
+keys are initialized. Each ID has a separate recovery passphrase. The browser
+derives an encryption key from it with PBKDF2 and encrypts the private profile
+and chat history before syncing them. The passphrase is never sent to Supabase.
+Keep it safe: losing it means the encrypted cloud profile cannot be recovered,
+even with access to the email account.
+When creating or unlocking an ID, users can opt to remember it on that browser.
+The non-extractable encryption key is stored in IndexedDB; signing out removes
+the remembered key.
 
 Each ID also has a public display name, bio, and avatar. These details are
 shared with signed-in Cloudless users; keep private information out of the bio.
 The rest of the profile and chat history remain encrypted.
+
+The optional custom status is saved in the encrypted profile and shared with
+signed-in users while the ID is online. Presence changes to idle after five
+minutes without interaction, and shows Discovery Room membership without
+revealing the room code.
 
 Messages are encrypted to the recipient's Cloudless ID using an ephemeral
 ECDH key and AES-GCM before being placed in Supabase's delivery queue.
@@ -67,8 +76,10 @@ decrypt and sync that profile.
 Apply the SQL migrations in `supabase/migrations/` in order. Together they
 create account-owned encrypted vaults, multiple IDs per email account, public
 device encryption keys, and Realtime updates for cross-browser sync. The newest
-migration raises the encrypted delivery-queue limit for group invitations and
-messages.
+migrations raise the encrypted delivery-queue limit and authorize authenticated
+users to join the Cloudless presence channel.
+Disable **Allow public access** in Supabase Realtime settings so the private
+presence channel's authentication policies are enforced.
 The app uses the Supabase Auth session and Row Level Security; do not disable
 RLS or expose a service-role key.
 
@@ -99,4 +110,6 @@ allowlist prevents them from being published.
 - Chat text is end-to-end encrypted, but account/device IDs and delivery
   metadata are visible to Supabase. Room discovery is opt-in and reveals the
   participating Cloudless IDs to people who know the room code.
+- Online/idle/Discovery Room presence and custom status are visible to all
+  signed-in Cloudless users while the ID is active.
 - The app currently supports text messages only.

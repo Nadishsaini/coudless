@@ -10,12 +10,70 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Doto:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./app.css?v=cloud-cloud-only-5">
+    <link rel="stylesheet" href="./app.css?v=cloud-cloud-only-6">
     <script src="./supabase-config.js" defer></script>
-    <script src="./app.js?v=cloud-cloud-only-7" defer></script>
+    <script src="./app.js?v=cloud-cloud-only-8" defer></script>
   </head>
   <body>
-    <div class="app-shell">
+    <main class="auth-landing" id="auth-landing" aria-label="Welcome to Cloudless">
+      <header class="landing-nav">
+        <a class="brand" href="./" aria-label="Cloudless home">
+          <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span>cloudless<span class="brand-period">.</span></span>
+        </a>
+        <nav class="landing-links" aria-label="Explore Cloudless">
+          <a href="#landing-features">Explore</a>
+          <a href="#landing-note">A note from Nadish</a>
+          <a href="#landing-privacy">Privacy</a>
+        </nav>
+        <button class="button button-outline landing-nav-signin" id="landing-sign-in" type="button">Sign in</button>
+      </header>
+      <section class="landing-hero" aria-labelledby="landing-title">
+        <div class="landing-hero-copy">
+          <div class="eyebrow">YOUR SPACE. YOUR SIGNAL.</div>
+          <h1 id="landing-title">A place that feels like <span>yours.</span></h1>
+          <p>A quieter corner of the internet for messages, small circles, and late-night conversations. Start with your email, claim a Cloudless ID, and make the space your own.</p>
+          <div class="landing-hero-actions">
+            <button class="button button-primary" id="landing-sign-in-hero" type="button">Get started with email <span aria-hidden="true">→</span></button>
+            <a class="button button-outline" href="#landing-note">Read the welcome note</a>
+          </div>
+          <div class="landing-trust"><span aria-hidden="true">⌑</span> Encrypted in your browser before cloud sync</div>
+        </div>
+        <div class="landing-art" aria-hidden="true">
+          <div class="landing-art-orbit landing-art-orbit-one"></div>
+          <div class="landing-art-orbit landing-art-orbit-two"></div>
+          <div class="landing-art-core"><span class="brand-mark"><span></span><span></span><span></span></span></div>
+          <div class="landing-art-card landing-art-card-top"><span class="presence-dot online"></span><span>your people, live</span><strong>online · together</strong></div>
+          <div class="landing-art-card landing-art-card-bottom"><span>PRIVATE COMMS</span><strong>just your signal.</strong><i aria-hidden="true">✳</i></div>
+          <span class="landing-art-star landing-art-star-one">✳</span>
+          <span class="landing-art-star landing-art-star-two">＋</span>
+        </div>
+      </section>
+      <section class="landing-features" id="landing-features" aria-label="Cloudless features">
+        <article class="landing-feature"><span>01 / YOUR ID</span><h2>A name that's yours.</h2><p>Create a Cloudless ID without attaching a phone number. Bring your people together on your terms.</p></article>
+        <article class="landing-feature" id="landing-privacy"><span>02 / PRIVATE BY DESIGN</span><h2>Keep chats in your hands.</h2><p>Your recovery passphrase encrypts your profile and history in the browser before they sync to the cloud.</p></article>
+        <article class="landing-feature"><span>03 / LIVE PRESENCE</span><h2>Find who's around.</h2><p>See who's online, taking a pause, or hanging out in a Discovery Room. Add a status that sounds like you.</p></article>
+      </section>
+      <section class="landing-note" id="landing-note" aria-labelledby="landing-note-title">
+        <div class="eyebrow">A NOTE FROM THE CREATOR</div>
+        <div class="landing-note-copy">
+          <h2 id="landing-note-title">Welcome to a new era. ✳</h2>
+          <p>Picture the internet before the noise took over—when logging on felt like stepping into an open sky with your best friends, zero rules, and endless nights ahead. No algorithms deciding what you see. No ads interrupting the moment. Just pure signal, good people, and a space that actually belongs to you.</p>
+          <p>I’m <strong>Nadish Saini</strong> (15, Chandigarh), and I built <strong>Cloudless</strong> from scratch for anyone tired of the same old crowded feeds. Think of it as your private lounge on a brand-new frequency—where every message is encrypted right inside your browser before it ever touches the cloud, and nobody is watching from the shadows.</p>
+          <p><strong>Step into your space:</strong></p>
+          <ul>
+            <li><strong>Claim your Cloudless ID</strong> — Sign up, verify your mail, and get a private handle with zero phone numbers attached.<br><strong>My Cloudless ID:</strong> CLD-18A7AF5E-85C3-4FDA-83AE-97897492F99F<br>(Copy it now. After login, paste it into Add contact to connect with me.)</li>
+            <li><strong>Lock your world in cipher</strong> — Your chats sync across devices, sealed by your own recovery passphrase so only you and your squad hold the keys.</li>
+            <li><strong>Set the vibe</strong> — Customize your profile, spin up private group chats, or drop into a <strong>Discovery Room</strong> to catch whoever’s tuned in tonight.</li>
+          </ul>
+          <p>The old social media era is fading out. <strong>Your space. Your signal. Nothing extra.</strong> Welcome in.</p>
+          <div class="landing-note-id">One email link. No phone number required. Your workspace opens after your Cloudless ID and encryption keys are ready.</div>
+        </div>
+      </section>
+      <footer class="landing-footer"><span>cloudless.</span><span>Designed for privacy, built for you ✳</span></footer>
+    </main>
+
+    <div class="app-shell" id="app-shell">
       <aside class="sidebar">
         <a class="brand" href="./" aria-label="Cloudless home">
           <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
@@ -122,6 +180,10 @@
 
         <section class="view" id="contacts-view" aria-label="Contacts">
           <div class="content-header"><div><div class="eyebrow">YOUR PEOPLE</div><h1>Contacts</h1><p class="subtitle">Connect directly by Cloudless ID. No phone number or email needed.</p></div><button class="button button-primary" id="add-contact" type="button">＋ Add contact</button></div>
+          <section class="panel presence-panel" aria-label="People live on Cloudless">
+            <div class="panel-heading"><h2>Live on Cloudless <span class="heading-count" id="presence-count">0</span></h2><span class="presence-visibility">Visible to signed-in users</span></div>
+            <div class="presence-list" id="presence-list"><div class="empty-presence">No one is live right now. Invite someone with their Cloudless ID.</div></div>
+          </section>
           <section class="panel contacts-panel" aria-label="Your contacts"><div class="panel-heading"><h2>Your contacts <span class="heading-count" id="contacts-count">0</span></h2></div><div class="contacts-list" id="contacts-list"><div class="empty-contacts"><div class="empty-contact-icon" aria-hidden="true">◎</div><strong>It's better when we're connected.</strong><span>Add someone with their Cloudless ID.</span><button class="button button-outline" type="button" data-action="add-contact">Add a contact</button></div></div></section>
         </section>
 
@@ -136,6 +198,7 @@
             <form class="profile-form" id="profile-form">
               <label class="profile-field" for="profile-name"><span>Display name</span><input id="profile-name" type="text" maxlength="60" placeholder="How people know you" disabled required></label>
               <label class="profile-field" for="profile-bio"><span>About me</span><textarea id="profile-bio" maxlength="190" rows="4" placeholder="A short bio (190 characters max)" disabled></textarea><small><span id="profile-bio-count">0</span>/190</small></label>
+              <label class="profile-field" for="profile-status"><span>Custom status</span><input id="profile-status" type="text" maxlength="80" placeholder="Listening to... or Studying" disabled><small>Shared with signed-in users while you are online.</small></label>
               <p class="profile-privacy-note">Your bio and avatar are shared with signed-in Cloudless users. Your chats and private profile data remain encrypted.</p>
               <button class="button button-primary" id="profile-save" type="submit" disabled>Save profile</button>
             </form>
@@ -157,19 +220,7 @@
     <div class="modal-backdrop hidden" id="modal-backdrop">
       <section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <button class="modal-close icon-button" id="modal-close" type="button" aria-label="Close">×</button>
-                <section class="modal-welcome hidden" id="modal-welcome" aria-label="Welcome to Cloudless">
-          <h2>Welcome to a new era. ✳</h2>
-          <p>Picture the internet before the noise took over—when logging on felt like stepping into an open sky with your best friends, zero rules, and endless nights ahead. No algorithms deciding what you see. No ads interrupting the moment. Just pure signal, good people, and a space that actually belongs to you.</p>
-          <p>I’m <strong>Nadish Saini</strong> (15, Chandigarh), and I built <strong>Cloudless</strong> from scratch for anyone tired of the same old crowded feeds. Think of it as your private lounge on a brand-new frequency—where every message is encrypted right inside your browser before it ever touches the cloud, and nobody is watching from the shadows.</p>
-          <p class="modal-welcome-lead"><strong>Step into your space:</strong></p>
-          <ul>
-            <li><strong>Claim your Cloudless ID</strong> — Sign up, verify your mail, and get a private handle with zero phone numbers attached.<br><strong>My Cloudless ID:</strong> CLD-18A7AF5E-85C3-4FDA-83AE-97897492F99F<br>(Copy it now. After login, paste it into Add contact to connect with me.)</li>
-            <li><strong>Lock your world in cipher</strong> — Your chats sync across devices, sealed by your own recovery passphrase so only you and your squad hold the keys.</li>
-            <li><strong>Set the vibe</strong> — Customize your profile, spin up private group chats, or drop into a <strong>Discovery Room</strong> to catch whoever’s tuned in tonight.</li>
-          </ul>
-          <p class="modal-welcome-outro">The old social media era is fading out. <strong>Your space. Your signal. Nothing extra.</strong> Welcome in.</p>
-        </section>
-<div class="eyebrow" id="modal-eyebrow">GET STARTED</div>
+                <div class="eyebrow" id="modal-eyebrow">GET STARTED</div>
         <h2 id="modal-title">Sign in to Cloudless.</h2>
         <p class="modal-intro" id="modal-intro">Your Cloudless account keeps encrypted IDs, contacts and chat history in Supabase.</p>
         <div class="modal-body" id="modal-body"></div>
