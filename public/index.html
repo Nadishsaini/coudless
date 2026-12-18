@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Doto:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./app.css?v=cloud-cloud-only-6">
+    <link rel="stylesheet" href="./app.css?v=cloud-cloud-only-7">
     <script src="./supabase-config.js" defer></script>
     <script src="./app.js?v=cloud-cloud-only-8" defer></script>
   </head>
@@ -145,8 +145,8 @@
           </section>
           <div class="message-layout" id="message-layout">
             <section class="conversation-panel panel" aria-label="Conversations">
-              <div class="panel-heading"><h2>Conversations</h2><button class="icon-button" id="search-toggle" type="button" aria-label="Search conversations" aria-expanded="false" aria-controls="search-wrap">⌕</button></div>
-              <div class="search-wrap hidden" id="search-wrap"><input id="conversation-search" type="search" placeholder="Find a conversation" aria-label="Find a conversation"></div>
+              <div class="panel-heading"><h2>Conversations</h2><button class="icon-button" id="search-toggle" type="button" aria-label="Search conversations" aria-expanded="true" aria-controls="search-wrap">⌕</button></div>
+              <div class="search-wrap" id="search-wrap"><input id="conversation-search" type="search" placeholder="Search conversations and messages" aria-label="Find a conversation"></div>
               <div class="conversation-list" id="conversation-list"><div class="empty-list"><span class="empty-glyph" aria-hidden="true">✳</span><strong>Your conversations will live here</strong><span>Add a contact to start a chat.</span><button class="text-button" type="button" data-action="add-contact">Add your first contact <span aria-hidden="true">→</span></button></div></div>
               <div class="list-footer"><span class="lock-small" aria-hidden="true">▣</span> Cloud history is encrypted before upload</div>
             </section>
@@ -154,8 +154,8 @@
             <section class="chat-panel panel" id="chat-panel" aria-label="Current conversation">
               <div class="chat-empty" id="chat-empty">
                 <div class="cloud-illustration" aria-hidden="true"><span class="cloud cloud-back"></span><span class="cloud cloud-front"></span><span class="cloud-dot dot-one"></span><span class="cloud-dot dot-two"></span><span class="cloud-dot dot-three"></span></div>
-                <h2>Your words, your world.</h2>
-                <p>Choose a conversation or start a new one.<br>Messages and chat history are encrypted before cloud sync.</p>
+                <h2>Welcome to Cloudless</h2>
+                <p>Start a new conversation.</p>
                 <div class="encryption-note"><span aria-hidden="true">⌑</span> Browser encryption <i aria-hidden="true"></i> Supabase sync</div>
                 <button class="button button-outline empty-cta" id="chat-empty-action" type="button">Start a conversation</button>
               </div>
