@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#09090b">
+  <title>Cloudless Invite</title>
+  <meta name="description" content="Join a private space on Cloudless.">
+  <meta property="og:title" content="Join me on Cloudless">
+  <meta property="og:description" content="Encrypted messages and focused research sharing.">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <main class="invite-page" id="invite-page">
+    <a class="brand" href="/">cloudless<span class="brand-period">.</span></a>
+    <section class="invite-card" id="invite-card">
+      <span class="eyebrow">CLOUDLESS INVITE</span>
+      <h1 id="invite-title">Loading invite…</h1>
+      <p id="invite-description">Preparing a private connection.</p>
+      <button class="button button-primary" id="invite-action" type="button" disabled>Open Cloudless</button>
+    </section>
+  </main>
+  <script>
+    const slug = new URLSearchParams(location.search).get("slug") || location.pathname.split("/").pop();
+    const title = document.getElementById("invite-title");
+    const description = document.getElementById("invite-description");
+    const action = document.getElementById("invite-action");
+    action.disabled = false;
+    if (slug.startsWith("@")) {
+      const handle = slug.slice(1);
+      title.textContent = `@${handle}`;
+      description.textContent = "Encrypted direct message invite";
+      document.querySelector('meta[property="og:title"]').content = `@${handle} on Cloudless`;
+      action.textContent = "Start encrypted DM";
+      action.onclick = () => location.href = `/app?invite=${encodeURIComponent(handle)}`;
+    } else if (slug.startsWith("gc-")) {
+      const code = slug.slice(3);
+      title.textContent = "Group Chat Invite";
+      description.textContent = `GC invite · ${code || "private room"}`;
+      action.textContent = "Join Group Chat";
+      action.onclick = () => location.href = `/app?join=${encodeURIComponent(code)}`;
+    } else {
+      title.textContent = "Invite not found";
+      description.textContent = "This Cloudless invite is invalid or has expired.";
+      action.textContent = "Open Cloudless";
+      action.onclick = () => location.href = "/app";
+    }
+  </script>
+</body>
+</html>
