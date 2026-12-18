@@ -1954,3 +1954,422 @@ body.workspace-ready #auth-landing { display: none !important; }
   .landing-note > .eyebrow { margin: 0; }
   .presence-row { padding: 11px 13px; }
 }
+
+
+body.workspace-ready {
+    --red: #9dcfff;
+    --red-soft: rgb(130 181 255 / 16%);
+    --green: #67e6b3;
+}
+:root[data-theme="dark"] body.workspace-ready {
+    background:
+          radial-gradient(ellipse at 2% 10%, rgb(235 54 151 / 68%), transparent 36rem),
+          radial-gradient(ellipse at 88% 12%, rgb(21 190 172 / 60%), transparent 40rem),
+          radial-gradient(ellipse at 84% 98%, rgb(231 129 49 / 62%), transparent 38rem),
+          radial-gradient(ellipse at 32% 100%, rgb(77 84 225 / 72%), transparent 40rem),
+          linear-gradient(135deg, #261538, #132843 54%, #202344);
+    color: #f4f7ff;
+}
+:root:not([data-theme="dark"]) body.workspace-ready {
+    background:
+          radial-gradient(ellipse at 2% 10%, rgb(235 54 151 / 34%), transparent 36rem),
+          radial-gradient(ellipse at 88% 12%, rgb(21 190 172 / 34%), transparent 40rem),
+          radial-gradient(ellipse at 84% 98%, rgb(231 129 49 / 38%), transparent 38rem),
+          radial-gradient(ellipse at 32% 100%, rgb(77 84 225 / 42%), transparent 40rem),
+          linear-gradient(135deg, #e9e9f4, #dce8f1 54%, #eee4df);
+}
+body.workspace-ready #app-shell {
+    display: grid !important;
+    width: 100%;
+    height: 100dvh;
+    min-height: 0;
+    grid-template-columns: 68px 252px minmax(0, 1fr);
+    grid-template-rows: 58px minmax(0, 1fr);
+    gap: 0;
+    overflow: hidden;
+    padding: 0;
+}
+body.workspace-ready .sidebar {
+    position: relative;
+    z-index: 8;
+    grid-column: 1;
+    grid-row: 1 / 3;
+    width: auto;
+    height: auto;
+    min-height: 0;
+    align-items: center;
+    padding: 72px 9px 14px;
+    border-right: 1px solid var(--line);
+    border-radius: 0;
+    background: rgb(13 20 48 / 30%);
+    box-shadow: none;
+    backdrop-filter: blur(28px);
+    -webkit-backdrop-filter: blur(28px);
+}
+body.workspace-ready .sidebar .brand,
+body.workspace-ready .sidebar .side-label,
+body.workspace-ready .sidebar-bottom { display: none; }
+body.workspace-ready .navigation {
+    width: 100%;
+    justify-items: center;
+    gap: 12px;
+}
+body.workspace-ready .nav-item {
+    width: 46px;
+    min-height: 46px;
+    justify-content: center;
+    gap: 0;
+    padding: 0;
+    border-radius: 14px;
+    font-size: 0;
+}
+body.workspace-ready .nav-item.active {
+    background: rgb(255 255 255 / 16%);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 18%);
+    color: var(--text);
+}
+body.workspace-ready .nav-item.active .nav-icon { color: #fff; }
+body.workspace-ready .nav-icon { width: auto; font-size: 19px; }
+body.workspace-ready .nav-count { display: none; }
+body.workspace-ready .main-area { display: contents; }
+body.workspace-ready .topbar {
+    position: relative;
+    z-index: 9;
+    grid-column: 1 / 4;
+    grid-row: 1;
+    min-height: 58px;
+    height: 58px;
+    padding: 0 18px;
+    border-bottom: 1px solid rgb(255 255 255 / 14%);
+    background: rgb(14 20 48 / 30%);
+    box-shadow: none;
+    backdrop-filter: blur(28px);
+    -webkit-backdrop-filter: blur(28px);
+}
+body.workspace-ready .breadcrumb {
+    flex: 0 0 245px;
+    color: var(--text);
+    font-size: 0;
+}
+body.workspace-ready .breadcrumb > span,
+body.workspace-ready .breadcrumb > strong { display: none; }
+body.workspace-ready .breadcrumb::before {
+    content: "Cloudless";
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: -.04em;
+}
+body.workspace-ready .topbar-actions { margin-left: auto; gap: 9px; }
+body.workspace-ready .relay-indicator {
+    padding: 7px 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: rgb(255 255 255 / 8%);
+    color: var(--text);
+    font-size: 9px;
+}
+body.workspace-ready .search-wrap {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    display: block;
+    width: min(430px, 34vw);
+    margin: 0;
+    transform: translate(-50%, -50%);
+}
+body.workspace-ready .search-wrap.hidden { display: none !important; }
+body.workspace-ready #conversation-search {
+    width: 100%;
+    height: 40px;
+    padding: 0 14px;
+    border: 1px solid rgb(255 255 255 / 18%);
+    border-radius: 12px;
+    background: rgb(255 255 255 / 10%);
+    color: var(--text);
+    font-size: 11px;
+    backdrop-filter: blur(18px);
+}
+body.workspace-ready #conversation-search::placeholder { color: var(--muted); }
+body.workspace-ready .theme-toggle,
+body.workspace-ready #connect-vault {
+    border-color: rgb(255 255 255 / 20%);
+    border-radius: 12px;
+    background: rgb(255 255 255 / 9%);
+    color: var(--text);
+}
+body.workspace-ready #messages-view.active { display: contents; }
+body.workspace-ready #messages-view .content-header { display: contents; }
+body.workspace-ready #messages-view .editorial-heading,
+body.workspace-ready #messages-view .overview-strip { display: none !important; }
+body.workspace-ready #messages-view .header-actions {
+    position: absolute;
+    z-index: 6;
+    top: 72px;
+    right: 20px;
+    display: flex;
+    gap: 9px;
+}
+body.workspace-ready #messages-view .header-actions .button {
+    min-height: 36px;
+    border-color: rgb(255 255 255 / 20%);
+    border-radius: 12px;
+    background: rgb(18 28 58 / 34%);
+    color: var(--text);
+    backdrop-filter: blur(18px);
+}
+body.workspace-ready #messages-view .header-actions .button-primary {
+    border-color: rgb(97 175 255 / 45%);
+    background: linear-gradient(135deg, rgb(45 137 238 / 92%), rgb(75 99 230 / 92%));
+    color: #fff;
+}
+body.workspace-ready #messages-view .message-layout { display: contents; }
+body.workspace-ready #messages-view .conversation-panel {
+    grid-column: 2;
+    grid-row: 2;
+    min-width: 0;
+    min-height: 0;
+    border: 0;
+    border-right: 1px solid var(--line);
+    border-radius: 0;
+    background: rgb(13 20 48 / 27%);
+    box-shadow: none;
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+}
+body.workspace-ready #messages-view .chat-panel {
+    grid-column: 3;
+    grid-row: 2;
+    min-width: 0;
+    min-height: 0;
+    height: auto;
+    border: 0;
+    border-radius: 0;
+    background: rgb(18 28 58 / 13%);
+    box-shadow: none;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+}
+body.workspace-ready #messages-view .panel-heading {
+    min-height: 60px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--line);
+}
+body.workspace-ready #messages-view .panel-heading h2 {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+}
+body.workspace-ready #messages-view .conversation-list { min-height: 0; overflow-y: auto; }
+body.workspace-ready #messages-view .conversation-item { border-radius: 12px; }
+body.workspace-ready #messages-view .conversation-item.selected {
+    background: rgb(255 255 255 / 13%);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 12%);
+}
+body.workspace-ready #messages-view .empty-list {
+    min-height: 145px;
+    align-items: flex-start;
+    padding: 18px 12px;
+    text-align: left;
+}
+body.workspace-ready #messages-view .empty-list .empty-glyph { display: none; }
+body.workspace-ready #messages-view .chat-empty {
+    position: relative;
+    flex: 1;
+    justify-content: center;
+    padding: 70px 24px 116px;
+}
+body.workspace-ready #messages-view .cloud-illustration {
+    display: grid;
+    width: 58px;
+    height: 58px;
+    place-items: center;
+    border: 1px solid rgb(255 255 255 / 20%);
+    border-radius: 16px;
+    background: rgb(255 255 255 / 10%);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%);
+}
+body.workspace-ready #messages-view .cloud-illustration .cloud {
+    border-color: #b7d9ff;
+    background: transparent;
+}
+body.workspace-ready #messages-view .chat-empty h2 {
+    margin: 16px 0 7px;
+    font-size: clamp(20px, 2.2vw, 26px);
+    font-weight: 650;
+    letter-spacing: -.04em;
+}
+body.workspace-ready #messages-view .chat-empty p {
+    font-size: 12px;
+    line-height: 1.5;
+}
+body.workspace-ready #messages-view .encryption-note { display: none; }
+body.workspace-ready #messages-view .empty-cta {
+    margin-top: 20px;
+    border-color: rgb(255 255 255 / 20%);
+    border-radius: 12px;
+    background: rgb(255 255 255 / 10%);
+    color: var(--text);
+}
+body.workspace-ready #messages-view .compose-area {
+    padding: 12px 14px 14px;
+    border-top: 0;
+    border-radius: 0;
+    background: transparent;
+    backdrop-filter: none;
+}
+body.workspace-ready #messages-view .composer {
+    min-height: 46px;
+    border-color: rgb(255 255 255 / 20%);
+    border-radius: 13px;
+    background: rgb(255 255 255 / 10%);
+}
+body.workspace-ready #messages-view .compose-lock,
+body.workspace-ready #messages-view .compose-foot { color: var(--muted); }
+body.workspace-ready #messages-view #chat-active.hidden {
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    display: block !important;
+    pointer-events: none;
+}
+body.workspace-ready #messages-view #chat-active.hidden > :not(.compose-area) { display: none !important; }
+body.workspace-ready #messages-view #chat-active.hidden .compose-area {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    pointer-events: auto;
+}
+body.workspace-ready #messages-view #chat-active.hidden .compose-lock,
+body.workspace-ready #messages-view #chat-active.hidden .compose-foot { display: none; }
+body.workspace-ready #messages-view .contact-details:not(.hidden) {
+    position: absolute;
+    z-index: 12;
+    top: 70px;
+    right: 12px;
+    bottom: 12px;
+    width: min(250px, calc(100vw - 100px));
+    margin: 0;
+    border-radius: 18px;
+    background: rgb(19 28 58 / 88%);
+    backdrop-filter: blur(28px);
+}
+body.workspace-ready #contacts-view.active,
+body.workspace-ready #profile-view.active,
+body.workspace-ready #settings-view.active {
+    grid-column: 2 / 4;
+    grid-row: 2;
+    min-height: 0;
+    overflow: auto;
+    padding: 24px;
+}
+body.workspace-ready :is(#contacts-view, #profile-view, #settings-view) .content-header {
+    display: flex;
+    min-height: 0;
+    padding: 14px 0 24px;
+}
+body.workspace-ready :is(#contacts-view, #profile-view, #settings-view) .editorial-heading { display: block; }
+
+@media (max-width: 980px) and (min-width: 761px) {
+    body.workspace-ready #app-shell { grid-template-columns: 62px 220px minmax(0, 1fr); }
+    body.workspace-ready .breadcrumb { flex-basis: 210px; }
+    body.workspace-ready .search-wrap { width: min(350px, 32vw); }
+    body.workspace-ready .topbar { padding-right: 12px; padding-left: 14px; }
+    body.workspace-ready .relay-indicator { display: none; }
+}
+@media (max-width: 760px) {
+    body.workspace-ready #app-shell {
+          display: flex !important;
+          height: 100dvh;
+          flex-direction: column;
+          padding-bottom: 58px;
+    }
+    body.workspace-ready .sidebar {
+          position: fixed;
+          z-index: 20;
+          top: auto;
+          right: 0;
+          bottom: 0;
+          left: 0;
+          display: flex;
+          width: 100%;
+          height: 58px;
+          min-height: 0;
+          flex-direction: row;
+          justify-content: center;
+          padding: 5px 10px max(5px, env(safe-area-inset-bottom));
+          border-top: 1px solid var(--line);
+          border-right: 0;
+          background: rgb(16 24 54 / 82%);
+    }
+    body.workspace-ready .navigation { display: flex; justify-content: space-around; gap: 4px; }
+    body.workspace-ready .nav-item { width: 44px; min-height: 44px; }
+    body.workspace-ready .main-area {
+          position: relative;
+          display: flex;
+          width: 100%;
+          min-height: 0;
+          height: 100%;
+          flex: 1;
+          flex-direction: column;
+    }
+    body.workspace-ready .topbar {
+          position: relative;
+          flex: 0 0 58px;
+          grid-column: auto;
+          grid-row: auto;
+          width: 100%;
+          padding: 0 10px;
+    }
+    body.workspace-ready .breadcrumb { flex: 0 0 auto; }
+    body.workspace-ready .breadcrumb::before { font-size: 14px; }
+    body.workspace-ready .topbar-actions { gap: 5px; }
+    body.workspace-ready .relay-indicator { display: none; }
+    body.workspace-ready .theme-toggle { width: 32px; height: 32px; }
+    body.workspace-ready #connect-vault { min-height: 32px; padding: 0 8px; font-size: 10px; }
+    body.workspace-ready .search-wrap {
+          left: calc(50% + 10px);
+          width: min(280px, calc(100vw - 228px));
+    }
+    body.workspace-ready #messages-view.active {
+          display: flex;
+          min-height: 0;
+          flex: 1;
+          flex-direction: column;
+    }
+    body.workspace-ready #messages-view .message-layout {
+          display: grid;
+          min-height: 0;
+          height: auto;
+          flex: 1;
+          grid-template-columns: minmax(112px, 32vw) minmax(0, 1fr);
+          gap: 0;
+    }
+    body.workspace-ready #messages-view .conversation-panel,
+    body.workspace-ready #messages-view .chat-panel {
+          grid-column: auto;
+          grid-row: auto;
+          min-height: 0;
+          height: auto;
+    }
+    body.workspace-ready #messages-view .panel-heading { padding: 0 9px; }
+    body.workspace-ready #messages-view .panel-heading h2 { font-size: 8px; }
+    body.workspace-ready #messages-view .conversation-list { padding: 5px; }
+    body.workspace-ready #messages-view .conversation-item { min-height: 52px; gap: 6px; padding: 7px; }
+    body.workspace-ready #messages-view .conversation-copy { gap: 3px; }
+    body.workspace-ready #messages-view .conversation-top strong { font-size: 9px; }
+    body.workspace-ready #messages-view .conversation-preview,
+    body.workspace-ready #messages-view .conversation-bio { font-size: 8px; }
+    body.workspace-ready #messages-view .header-actions { top: 64px; right: 8px; gap: 5px; }
+    body.workspace-ready #messages-view .header-actions .button { min-height: 31px; padding: 0 8px; font-size: 9px; }
+    body.workspace-ready #contacts-view.active,
+    body.workspace-ready #profile-view.active,
+    body.workspace-ready #settings-view.active { grid-column: auto; grid-row: auto; padding: 16px; }
+}
+@media (max-width: 400px) {
+    body.workspace-ready .search-wrap { width: calc(100vw - 230px); }
+    body.workspace-ready #connect-vault .usb-icon { display: none; }
+    body.workspace-ready #messages-view .header-actions .button { min-height: 29px; padding: 0 6px; font-size: 8px; }
+}
