@@ -2373,3 +2373,17 @@ body.workspace-ready :is(#contacts-view, #profile-view, #settings-view) .editori
     body.workspace-ready #connect-vault .usb-icon { display: none; }
     body.workspace-ready #messages-view .header-actions .button { min-height: 29px; padding: 0 6px; font-size: 8px; }
 }
+
+body.workspace-ready .topbar { top: 0; }
+body.workspace-ready .breadcrumb::before { text-transform: none; }
+body.workspace-ready .main-footer { display: none !important; }
+body.workspace-ready #messages-view .chat-empty h2,
+body.workspace-ready #messages-view .panel-heading h2 {
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+    color: var(--text);
+}
+body.workspace-ready #messages-view .panel-heading h2 {
+    font-size: 11px;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+}
