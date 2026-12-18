@@ -83,6 +83,13 @@ presence channel's authentication policies are enforced.
 The app uses the Supabase Auth session and Row Level Security; do not disable
 RLS or expose a service-role key.
 
+Signal Flare is enabled by the `20261218210000_signal_flares.sql` migration.
+It uses authenticated account UUIDs for flare ownership and private Cloudless
+device mappings for encrypted delivery. Open Frequency claims, reveal choices,
+SOS cooldowns, and participant access are enforced by database RPCs and RLS;
+flare chat message bodies are encrypted in the browser and deleted when the
+20-minute room expires. SOS contacts must be registered Cloudless IDs.
+
 In Supabase Auth, enable email OTP/magic links and set the site's URL plus the
 Vercel production and preview URLs as allowed redirect URLs. Configure an
 email provider/SMTP for reliable delivery. Anonymous sign-in is not used.
