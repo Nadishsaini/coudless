@@ -22,6 +22,7 @@ const state = {
   activeGroupId: null,
   detailsOpen: false,
   activeView: "messages",
+  activeDrawer: null,
   pollTimer: null,
   toastTimer: null,
   saving: Promise.resolve(),
@@ -51,7 +52,21 @@ const state = {
   cloudEventConnecting: new Map(),
   cloudEventQueue: Promise.resolve(),
   cloudAttempts: new Map(),
-  cloudMessagesInFlight: new Set()
+  cloudMessagesInFlight: new Set(),
+  pendingGroupPackets: new Map(),
+  pendingDeadDrop: null,
+  gcLifeTimer: null,
+  researchPosts: [],
+  researchTag: "",
+  flareChannel: null,
+  flareMessageChannel: null,
+  flares: [],
+  sosPeers: new Map(),
+  activeFlare: null,
+  flareMessages: [],
+  flareMessageIds: new Set(),
+  expiringFlares: new Set(),
+  flarePeerDeviceId: null
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -316,7 +331,7 @@ function openRememberedDeviceDatabase() {
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(new Error(
-      "Could not open trusted-device storage: " + (request.error && request.error.message || "unknown error")
+      `Could not open trusted-device storage: ${request.error && request.error.message || "unknown error"}`
     ));
     request.onblocked = () => reject(new Error("Trusted-device storage is blocked by another tab."));
   });
@@ -333,7 +348,7 @@ async function getRememberedDeviceProfile(userId) {
     };
     request.onerror = () => {
       database.close();
-      reject(new Error("Could not read trusted-device storage: " + (request.error && request.error.message || "unknown error")));
+      reject(new Error(`Could not read trusted-device storage: ${request.error && request.error.message || "unknown error"}`));
     };
     transaction.oncomplete = () => {
       database.close();
@@ -341,7 +356,7 @@ async function getRememberedDeviceProfile(userId) {
     };
     transaction.onerror = () => {
       database.close();
-      reject(new Error("Could not read trusted-device storage: " + (transaction.error && transaction.error.message || "unknown error")));
+      reject(new Error(`Could not read trusted-device storage: ${transaction.error && transaction.error.message || "unknown error"}`));
     };
     transaction.onabort = () => {
       database.close();
@@ -361,7 +376,7 @@ async function saveRememberedDeviceProfile(userId, deviceId, syncKey) {
     };
     transaction.onerror = () => {
       database.close();
-      reject(new Error("Could not remember this device: " + (transaction.error && transaction.error.message || "unknown error")));
+      reject(new Error(`Could not remember this device: ${transaction.error && transaction.error.message || "unknown error"}`));
     };
     transaction.onabort = () => {
       database.close();
@@ -381,7 +396,7 @@ async function clearRememberedDeviceProfile(userId) {
     };
     transaction.onerror = () => {
       database.close();
-      reject(new Error("Could not forget this device: " + (transaction.error && transaction.error.message || "unknown error")));
+      reject(new Error(`Could not forget this device: ${transaction.error && transaction.error.message || "unknown error"}`));
     };
     transaction.onabort = () => {
       database.close();
@@ -569,7 +584,6 @@ async function stopCloudContext() {
     await state.cloudClient.removeChannel(state.publicProfileChannel);
     state.publicProfileChannel = null;
   }
-  state.publicProfileSubscriptionKey = "";
   if (state.presenceTimer) {
     clearTimeout(state.presenceTimer);
     state.presenceTimer = null;
@@ -578,9 +592,24 @@ async function stopCloudContext() {
     await state.cloudClient.removeChannel(state.presenceChannel);
     state.presenceChannel = null;
   }
+  if (state.flareMessageChannel && state.cloudClient) {
+    await state.cloudClient.removeChannel(state.flareMessageChannel);
+    state.flareMessageChannel = null;
+  }
+  if (state.flareChannel && state.cloudClient) {
+    await state.cloudClient.removeChannel(state.flareChannel);
+    state.flareChannel = null;
+  }
+  closeFlareChat(false);
+  state.flares = [];
+  state.sosPeers.clear();
+  state.expiringFlares.clear();
+  renderFlareInbox();
+  $("#sos-chat-banner").classList.add("hidden");
   state.presenceById.clear();
   state.lastPresenceActivity = 0;
   state.presenceIdle = false;
+  state.publicProfileSubscriptionKey = "";
   state.roomConnecting = null;
   for (const channel of state.cloudEventChannels.values()) {
     if (state.cloudClient) await state.cloudClient.removeChannel(channel);
@@ -592,6 +621,7 @@ async function stopCloudContext() {
   state.cloudConnecting = null;
   state.cloudAttempts.clear();
   state.cloudMessagesInFlight.clear();
+  state.pendingGroupPackets.clear();
   state.publicProfiles.clear();
   state.pendingAvatarData = "";
   state.pendingGroupAvatarData = "";
@@ -610,7 +640,7 @@ function updatePresenceDirectory(channel) {
     for (const entry of entries) {
       const deviceId = typeof entry.deviceId === "string" ? entry.deviceId : presenceKey;
       if (!isValidDeviceId(deviceId)) continue;
-      const currentPresence = {
+      const presence = {
         deviceId,
         name: typeof entry.name === "string" ? entry.name.slice(0, 60) : deviceId,
         activity: entry.activity === "idle" ? "idle" : "online",
@@ -621,7 +651,7 @@ function updatePresenceDirectory(channel) {
       };
       const current = next.get(deviceId);
       const priority = (value) => value.inRoom ? 0 : value.activity === "online" ? 1 : 2;
-      if (!current || priority(currentPresence) < priority(current)) next.set(deviceId, currentPresence);
+      if (!current || priority(presence) < priority(current)) next.set(deviceId, presence);
     }
   }
   state.presenceById = next;
@@ -646,9 +676,9 @@ async function startPresence() {
   channel.subscribe((status, error) => {
     if (status === "SUBSCRIBED") {
       publishPresence(channel).then(schedulePresenceIdle)
-        .catch((presenceError) => showToast("Could not publish live presence: " + presenceError.message));
+        .catch((presenceError) => showToast(`Could not publish live presence: ${presenceError.message}`));
     } else if (["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(status)) {
-      showToast("Live presence is unavailable: " + (error && error.message || status));
+      showToast(`Live presence is unavailable: ${error && error.message || status}`);
     }
   });
 }
@@ -666,7 +696,7 @@ function schedulePresenceIdle() {
       return;
     }
     state.presenceIdle = true;
-    publishPresence().catch((error) => showToast("Could not update your idle status: " + error.message));
+    publishPresence().catch((error) => showToast(`Could not update your idle status: ${error.message}`));
   }, remaining);
 }
 
@@ -677,7 +707,7 @@ function notePresenceActivity() {
   state.presenceIdle = false;
   schedulePresenceIdle();
   if (wasIdle) {
-    publishPresence().catch((error) => showToast("Could not update your online status: " + error.message));
+    publishPresence().catch((error) => showToast(`Could not update your online status: ${error.message}`));
   }
 }
 
@@ -691,7 +721,7 @@ async function publishPresence(channel = state.presenceChannel) {
     inRoom: !!state.roomChannel,
     statusText: profile.statusText || ""
   });
-  if (result !== "ok") throw new Error("Realtime returned " + result + " while publishing presence.");
+  if (result !== "ok") throw new Error(`Realtime returned ${result} while publishing presence.`);
 }
 
 function setStorageStatus(message, connected) {
@@ -722,10 +752,19 @@ function updateIdentityUI() {
 
 function setComposerEnabled(enabled) {
   const hasConversation = !!state.activeContactId || !!state.activeGroupId;
+  let gcDepleted = false;
+  if (state.activeGroupId && state.data && window.useGcLife) {
+    const life = window.useGcLife.getGcLife(
+      messagesForGroup(state.activeGroupId),
+      state.data.users.profile.deviceId
+    );
+    gcDepleted = life.remainingLife === 0;
+  }
   const canSend = enabled && !!state.data && !!state.syncKey && hasConversation &&
-    state.cloudEnabled && navigator.onLine;
+    state.cloudEnabled && navigator.onLine && !gcDepleted;
   $("#message-input").disabled = !canSend;
   $("#message-form button").disabled = !canSend;
+  $("#dead-drop-trigger").disabled = !canSend;
   $("#send-hint").textContent = !state.data
     ? "Sign in to load an encrypted cloud profile."
     : !state.syncKey
@@ -734,7 +773,11 @@ function setComposerEnabled(enabled) {
       ? "Choose a conversation to start messaging."
       : !navigator.onLine
         ? "Connect to the internet to send and sync chats."
-        : "Encrypted messages and chat history sync through Supabase.";
+        : gcDepleted
+          ? `Signal depleted — recharges in ${window.useGcLife.formatCountdown(
+              window.useGcLife.getGcLife(messagesForGroup(state.activeGroupId), state.data.users.profile.deviceId).rechargeMs
+            )}`
+          : "Encrypted messages and chat history sync through Supabase.";
 }
 
 async function configureCloudClient() {
@@ -894,7 +937,7 @@ async function restoreRememberedWorkspace() {
     data = await decryptCloudData(profile, remembered.syncKey);
   } catch (error) {
     await clearRememberedDeviceProfile(state.accountUserId);
-    showToast("This device could not unlock the saved ID. Please unlock it again: " + error.message);
+    showToast(`This device could not unlock the saved ID. Please unlock it again: ${error.message}`);
     return false;
   }
   await activateCloudProfile(profile, remembered.syncKey, data, true);
@@ -1069,6 +1112,7 @@ async function activateCloudProfile(profile, key, data, rememberDevice) {
   state.activeGroupId = null;
   state.cloudAttempts.clear();
   state.cloudMessagesInFlight.clear();
+  state.pendingGroupPackets.clear();
   const identity = state.data.users.profile;
   if (!identity.publicKey || !identity.privateKey) {
     const upgraded = await createCloudIdentity(identity.name || profile.label);
@@ -1084,14 +1128,14 @@ async function activateCloudProfile(profile, key, data, rememberDevice) {
 
 async function storeDeviceTrust(rememberDevice, deviceId, syncKey) {
   if (!state.accountUserId) return;
+  if (!rememberDevice) {
+    await clearRememberedDeviceProfile(state.accountUserId);
+    return;
+  }
   try {
-    if (rememberDevice) {
-      await saveRememberedDeviceProfile(state.accountUserId, deviceId, syncKey);
-    } else {
-      await clearRememberedDeviceProfile(state.accountUserId);
-    }
+    await saveRememberedDeviceProfile(state.accountUserId, deviceId, syncKey);
   } catch (error) {
-    showToast("Could not update this device's remember preference: " + error.message);
+    showToast(`This profile is ready, but this device could not be remembered: ${error.message}`);
   }
 }
 
@@ -1115,6 +1159,7 @@ async function finishCloudProfileSetup() {
   await subscribeToPublicProfiles();
   refreshPublicProfiles().catch((error) => showToast(`Could not load public profiles: ${error.message}`));
   startPresence().catch((error) => showToast(`Could not start live presence: ${error.message}`));
+  subscribeToFlares().catch((error) => showToast(`Signal Flare is unavailable: ${error.message}`));
   startPolling();
   if (state.roomCode || savedRoomCode()) {
     try {
@@ -1265,7 +1310,7 @@ async function receiveCloudVaultUpdate(row) {
   applyTheme(state.data.settings.theme === "light" ? "light" : "dark");
   updateIdentityUI();
   renderAll();
-  publishPresence().catch((error) => showToast("Could not update your live status: " + error.message));
+  publishPresence().catch((error) => showToast(`Could not update your live status: ${error.message}`));
   if (changed) await persistData();
 }
 
@@ -1361,7 +1406,7 @@ async function connectToRoom(roomCode) {
           if (state.roomChannel === channel) {
             state.roomChannel = null;
             publishPresence().catch((presenceError) =>
-              showToast("Could not update your room presence: " + presenceError.message));
+              showToast(`Could not update your room presence: ${presenceError.message}`));
           }
           reject(new Error(error && error.message || `Room status: ${status}`));
         }
@@ -1373,7 +1418,7 @@ async function connectToRoom(roomCode) {
   }
   state.roomCode = normalized;
   state.roomChannel = channel;
-  publishPresence().catch((error) => showToast("Could not update your room presence: " + error.message));
+  publishPresence().catch((error) => showToast(`Could not update your room presence: ${error.message}`));
   saveRoomCode(normalized);
   $("#relay-label").textContent = `Demo room · ${normalized}`;
   await channel.send({
@@ -1457,6 +1502,93 @@ function switchView(view) {
   $("#page-title").textContent = view[0].toUpperCase() + view.slice(1);
 }
 
+function setActiveDrawer(drawer) {
+  state.activeDrawer = drawer;
+  const drawerElement = $("#list-drawer");
+  drawerElement.classList.toggle("open", !!drawer);
+  drawerElement.setAttribute("aria-hidden", String(!drawer));
+  document.querySelectorAll("[data-drawer]").forEach((button) =>
+    button.classList.toggle("active", button.dataset.drawer === drawer));
+  if (drawer === "explore") return;
+  const titles = { convos: "Convos", groups: "Group Chats", contacts: "Contacts" };
+  $("#drawer-title").textContent = titles[drawer] || "";
+  $("#drawer-search").value = "";
+  renderDrawerList(drawer);
+}
+
+function closeActiveDrawer() {
+  setActiveDrawer(null);
+}
+
+function renderDrawerList(drawer) {
+  const list = $("#drawer-list");
+  if (!list) return;
+  list.replaceChildren();
+  if (!state.data) {
+    list.innerHTML = '<div class="empty-list"><strong>Sign in to load conversations</strong></div>';
+    return;
+  }
+  const query = ($("#drawer-search").value || "").trim().toLowerCase();
+  let items = [];
+  if (drawer === "convos") {
+    items = conversationContacts()
+      .filter((contact) => contactName(contact).toLowerCase().includes(query))
+      .map((contact) => ({
+        title: contactName(contact),
+        subtitle: contact.deviceId,
+        avatar: contactName(contact)[0] || "?",
+        action: () => { selectConversation(contact.deviceId); closeActiveDrawer(); }
+      }));
+  } else if (drawer === "groups") {
+    items = state.data.groups
+      .filter((group) => group.name.toLowerCase().includes(query))
+      .map((group) => ({
+        title: group.name,
+        subtitle: `${group.memberIds.length} members`,
+        avatar: group.name[0] || "#",
+        action: () => { selectGroup(group.id); closeActiveDrawer(); }
+      }));
+  } else if (drawer === "contacts") {
+    items = state.data.contacts
+      .filter((contact) => contactName(contact).toLowerCase().includes(query))
+      .map((contact) => ({
+        title: contactName(contact),
+        subtitle: contact.deviceId,
+        avatar: contactName(contact)[0] || "?",
+        action: () => { selectConversation(contact.deviceId); closeActiveDrawer(); }
+      }));
+  }
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-list";
+    empty.innerHTML = drawer === "groups"
+      ? '<strong>No group chats yet</strong><span>Create a group from the chat controls.</span>'
+      : drawer === "contacts"
+        ? '<strong>No contacts yet</strong><span>Add a contact to begin.</span>'
+        : '<strong>No conversations yet</strong><span>Choose a contact to start.</span>';
+    list.append(empty);
+    return;
+  }
+  items.forEach((item) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "drawer-item";
+    const avatar = document.createElement("span");
+    avatar.className = "avatar";
+    avatar.textContent = item.avatar;
+    const copy = document.createElement("span");
+    copy.className = "drawer-item-copy";
+    const title = document.createElement("strong");
+    title.textContent = item.title;
+    const subtitle = document.createElement("span");
+    subtitle.textContent = item.subtitle;
+    copy.append(title, subtitle);
+    button.append(avatar, copy);
+    button.addEventListener("click", item.action);
+    list.append(button);
+  });
+}
+
 function openModal({ eyebrow, title, intro, fields = [], buttons = [], rememberDevice = false }) {
   $("#modal-eyebrow").textContent = eyebrow;
   $("#modal-title").textContent = title;
@@ -1526,6 +1658,709 @@ function closeModal() {
 function showModalError(message) {
   $("#modal-error").textContent = message;
   $("#modal-error").classList.remove("hidden");
+}
+
+function flareRpc(name, args) {
+  return state.cloudClient.rpc(name, args).then(({ data, error }) => {
+    if (error) throw new Error(error.message);
+    return data;
+  });
+}
+
+async function subscribeToFlares() {
+  if (!state.cloudClient || !state.accountUserId || !state.data) return;
+  await flareRpc("expire_stale_flares", {});
+  if (state.flareChannel) await state.cloudClient.removeChannel(state.flareChannel);
+  const channel = state.cloudClient.channel("cloudless-flares-v1")
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "flares"
+    }, () => {
+      refreshFlareInbox().catch((error) =>
+        showToast(`Could not refresh Signal Flare activity: ${error.message}`));
+    })
+    .subscribe((status, error) => {
+      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        showToast(`Signal Flare updates are unavailable: ${error && error.message || status}`);
+      }
+    });
+  state.flareChannel = channel;
+  await refreshFlareInbox();
+}
+
+async function refreshFlareInbox() {
+  if (!state.cloudClient || !state.accountUserId || !state.data) return;
+  const fields = "id,sender_id,recipient_id,mode,status,prompt,sender_revealed,recipient_revealed,expires_at,created_at";
+  const [openResult, ownResult] = await Promise.all([
+    state.cloudClient.from("flares").select(fields)
+      .eq("mode", "open").eq("status", "active").is("recipient_id", null)
+      .gt("expires_at", nowIso()).order("created_at", { ascending: false }),
+    state.cloudClient.from("flares").select(fields)
+      .or(`sender_id.eq.${state.accountUserId},recipient_id.eq.${state.accountUserId}`)
+      .in("status", ["active", "matched"]).gt("expires_at", nowIso())
+  ]);
+  if (openResult.error) throw new Error(openResult.error.message);
+  if (ownResult.error) throw new Error(ownResult.error.message);
+  const flares = new Map();
+  for (const flare of [...(openResult.data || []), ...(ownResult.data || [])]) {
+    if (flare.expires_at && Date.parse(flare.expires_at) > Date.now()) flares.set(flare.id, flare);
+  }
+  state.flares = [...flares.values()];
+  const sosRows = state.flares.filter((flare) => flare.mode === "sos");
+  const sosPeers = new Map();
+  await Promise.all(sosRows.map(async (flare) => {
+    try {
+      const deviceId = await flareRpc("get_flare_peer_device", { flare_id: flare.id });
+      if (deviceId) sosPeers.set(flare.id, { deviceId });
+    } catch (error) {
+      if (!/not revealed|expired|active/i.test(error.message)) throw error;
+    }
+  }));
+  state.sosPeers = sosPeers;
+  const sosProfileIds = [...new Set([...sosPeers.values()].map((peer) => peer.deviceId))];
+  if (sosProfileIds.length) {
+    await refreshPublicProfiles(sosProfileIds);
+    for (const [flareId, peer] of state.sosPeers) {
+      const flare = state.flares.find((item) => item.id === flareId);
+      const contact = state.data.contacts.find((item) => item.deviceId === peer.deviceId);
+      const profile = state.publicProfiles.get(peer.deviceId);
+      peer.name = flare && flare.mode === "sos" && flare.sender_id === state.accountUserId
+        ? contactName(contact || { deviceId: peer.deviceId })
+        : profile && profile.name || contactName(contact || { deviceId: peer.deviceId });
+    }
+  }
+  renderFlareInbox();
+  renderContacts();
+  renderChat();
+  if (state.activeFlare) {
+    const updated = state.flares.find((flare) => flare.id === state.activeFlare.id);
+    if (updated) {
+      state.activeFlare = { ...state.activeFlare, ...updated };
+      renderFlareChat();
+      if (updated.sender_revealed && updated.recipient_revealed && !state.flarePeerDeviceId) {
+        revealFlarePeerProfile().catch((error) =>
+          showToast(`Could not load the revealed Cloudless profile: ${error.message}`));
+      }
+    } else if (Date.parse(state.activeFlare.expires_at) <= Date.now()) {
+      expireFlareNow(state.activeFlare.id).catch((error) =>
+        showToast(`Could not close the expired chat: ${error.message}`));
+    }
+  }
+}
+
+function countdownText(expiresAt) {
+  const remaining = Math.max(0, Math.ceil((Date.parse(expiresAt) - Date.now()) / 1000));
+  return `${String(Math.floor(remaining / 60)).padStart(2, "0")}:${String(remaining % 60).padStart(2, "0")}`;
+}
+
+function currentCloudlessIdIsOnline() {
+  const deviceId = state.data && state.data.users && state.data.users.profile.deviceId;
+  return !!deviceId && state.presenceById.has(deviceId);
+}
+
+function renderFlareInbox() {
+  const inbox = $("#flare-inbox");
+  if (!inbox) return;
+  inbox.replaceChildren();
+  const now = Date.now();
+  const live = state.flares.filter((flare) => Date.parse(flare.expires_at) > now);
+  const incomingOpen = live.filter((flare) => flare.mode === "open" &&
+    flare.status === "active" && flare.sender_id !== state.accountUserId)
+    .filter(() => currentCloudlessIdIsOnline());
+  const ownOpen = live.filter((flare) => flare.mode === "open" &&
+    flare.status === "active" && flare.sender_id === state.accountUserId);
+  const matchedOpen = live.filter((flare) => flare.mode === "open" && flare.status === "matched");
+  const sosRows = live.filter((flare) => flare.mode === "sos");
+  const addItem = (flare, mode, title, detail, actionLabel, action) => {
+    const item = document.createElement("div");
+    item.className = `flare-inbox-item ${mode}`;
+    const copy = document.createElement("div");
+    copy.className = "flare-inbox-copy";
+    const heading = document.createElement("strong");
+    if (mode === "open" && title.startsWith("✳")) {
+      const radar = document.createElement("span");
+      radar.className = "flare-radar-dot";
+      radar.setAttribute("aria-hidden", "true");
+      heading.append(radar, document.createTextNode(title.slice(1).trim()));
+    } else {
+      heading.textContent = title;
+    }
+    const note = document.createElement("span");
+    note.textContent = detail;
+    copy.append(heading, note);
+    item.append(copy);
+    if (action) {
+      const button = document.createElement("button");
+      button.className = `button ${mode === "sos" ? "button-primary" : "button-outline"}`;
+      button.type = "button";
+      button.textContent = actionLabel;
+      button.addEventListener("click", () => action().catch((error) => showToast(error.message)));
+      item.append(button);
+    }
+    inbox.append(item);
+  };
+  for (const flare of sosRows) {
+    const peer = state.sosPeers.get(flare.id);
+    const isRecipient = flare.recipient_id === state.accountUserId;
+    const name = isRecipient ? peer && peer.name || "A Cloudless contact" :
+      contactName(state.data.contacts.find((contact) => contact.deviceId === (peer && peer.deviceId)) || { deviceId: "your contact" });
+    addItem(
+      flare,
+      "sos",
+      isRecipient ? `✳ SOS from ${name}!` : `✳ SOS active · ${name}`,
+      `${flare.prompt || "They need someone to talk to."} · ${countdownText(flare.expires_at)} remaining`,
+      "Open SOS",
+      () => openSosConversation(flare.id)
+    );
+  }
+  for (const flare of matchedOpen) {
+    const own = flare.sender_id === state.accountUserId;
+    addItem(
+      flare,
+      "open",
+      own ? "✳ Your flare was caught" : "✳ Signal matched",
+      `Anonymous encrypted chat · ${countdownText(flare.expires_at)} remaining`,
+      "Join chat",
+      () => openFlareChat(flare)
+    );
+  }
+  for (const [index, flare] of incomingOpen.entries()) {
+    addItem(
+      flare,
+      "open",
+      index === 0
+        ? `✳ ${incomingOpen.length} Open Flare${incomingOpen.length === 1 ? "" : "s"} detected`
+        : "✳ Open Frequency",
+      `${flare.prompt || "Someone is open to a conversation."} · ${countdownText(flare.expires_at)} remaining`,
+      "Catch Signal",
+      () => catchOpenFlare(flare)
+    );
+  }
+  for (const flare of ownOpen) {
+    addItem(
+      flare,
+      "open",
+      "✳ Open Frequency is live",
+      `${flare.prompt || "Waiting for a signal."} · ${countdownText(flare.expires_at)} remaining`
+    );
+  }
+  inbox.classList.toggle("hidden", inbox.childElementCount === 0);
+  const urgent = sosRows.find((flare) => flare.recipient_id === state.accountUserId);
+  if (urgent && document.hidden) {
+    const peer = state.sosPeers.get(urgent.id);
+    document.title = `✳ SOS from ${peer && peer.name || "Cloudless contact"}!`;
+  } else {
+    document.title = "Cloudless — Space For The Private You";
+  }
+}
+
+function openFlareModal() {
+  if (!state.data || !state.accountUserId) {
+    showToast("Sign in and unlock a Cloudless ID before firing a flare.");
+    return;
+  }
+  openModal({
+    eyebrow: "SIGNAL FLARE",
+    title: "Choose your frequency.",
+    intro: "A quiet, visual way to reach someone. No pressure.",
+    buttons: [{ label: "Cancel", action: closeModal }]
+  });
+  const options = document.createElement("div");
+  options.className = "flare-mode-options";
+  const open = document.createElement("button");
+  open.className = "flare-mode-card open-mode";
+  open.type = "button";
+  open.innerHTML = "<span>✳ OPEN FREQUENCY</span><strong>Meet someone new</strong><small>Anonymous 1-on-1 · up to 20 minutes</small><em>3 flares / 24h</em>";
+  open.addEventListener("click", openOpenFlareComposer);
+  const sos = document.createElement("button");
+  sos.className = "flare-mode-card sos-mode";
+  sos.type = "button";
+  sos.innerHTML = "<span>✳ SOS SIGNAL</span><strong>Reach a close contact</strong><small>Encrypted direct chat · active for 15 minutes</small><em>1 flare / 24h</em>";
+  sos.addEventListener("click", openSosFlareComposer);
+  options.append(open, sos);
+  $("#modal-body").append(options);
+}
+
+function openOpenFlareComposer() {
+  openModal({
+    eyebrow: "OPEN FREQUENCY",
+    title: "Send a little signal.",
+    intro: "Your Cloudless ID stays private unless you both choose to reveal it.",
+    fields: [{
+      id: "open-flare-prompt",
+      label: "Mood tag (optional)",
+      placeholder: "can't sleep, down to talk music",
+      maxLength: 40
+    }],
+    buttons: [
+      { label: "Back", action: openFlareModal },
+      { label: "Fire a Flare", primary: true, action: launchOpenFlare }
+    ]
+  });
+}
+
+async function launchOpenFlare() {
+  let flare;
+  try {
+    if (!currentCloudlessIdIsOnline()) {
+      throw new Error("Connect to live presence before firing an Open Frequency flare.");
+    }
+    const prompt = $("#open-flare-prompt").value.trim();
+    flare = await flareRpc("create_open_flare", { prompt: prompt || null });
+    closeModal();
+  } catch (error) {
+    showModalError(error.message);
+    return;
+  }
+  refreshFlareInbox().catch((error) =>
+    showToast(`Your flare is live, but the inbox could not refresh: ${error.message}`));
+  showToast("Open Frequency is live.");
+  return flare;
+}
+
+function openSosFlareComposer() {
+  const contacts = state.data ? state.data.contacts : [];
+  openModal({
+    eyebrow: "SOS SIGNAL · VISUAL ONLY",
+    title: "Reach someone you trust.",
+    intro: contacts.length
+      ? "Choose one saved contact. Your SOS stays active for 15 minutes."
+      : "Add a Cloudless contact before sending an SOS.",
+    fields: [{
+      id: "sos-flare-note",
+      label: "Short note (optional)",
+      placeholder: "Could use someone right now",
+      maxLength: 60
+    }],
+    buttons: [
+      { label: "Back", action: openFlareModal },
+      { label: "Send SOS", primary: true, action: launchSosFlare }
+    ]
+  });
+  const wrapper = document.createElement("div");
+  wrapper.className = "form-field";
+  const label = document.createElement("label");
+  label.htmlFor = "sos-flare-contact";
+  label.textContent = "Send to";
+  const select = document.createElement("select");
+  select.id = "sos-flare-contact";
+  select.className = "flare-contact-select";
+  for (const contact of contacts) {
+    const option = document.createElement("option");
+    option.value = contact.deviceId;
+    option.textContent = `${contactName(contact)} · ${contact.deviceId}`;
+    select.append(option);
+  }
+  if (!contacts.length) select.disabled = true;
+  wrapper.append(label, select);
+  $("#modal-body").prepend(wrapper);
+  if (!contacts.length) $("#modal-actions").lastElementChild.disabled = true;
+}
+
+async function launchSosFlare() {
+  const recipientDeviceId = $("#sos-flare-contact").value;
+  if (!recipientDeviceId) {
+    showModalError("Choose one saved Cloudless contact.");
+    return;
+  }
+  try {
+    const { error: trustError } = await state.cloudClient.rpc("register_flare_contact", {
+      contact_device_id: recipientDeviceId
+    });
+    if (trustError) throw new Error(trustError.message);
+    const prompt = $("#sos-flare-note").value.trim();
+    await flareRpc("create_sos_flare", {
+      recipient_device_id: recipientDeviceId,
+      prompt: prompt || null
+    });
+    closeModal();
+  } catch (error) {
+    showModalError(error.message);
+    return;
+  }
+  refreshFlareInbox().catch((error) =>
+    showToast(`SOS sent, but the inbox could not refresh: ${error.message}`));
+  showToast("SOS sent. Your contact can open the encrypted chat for 15 minutes.");
+}
+
+async function catchOpenFlare(flare) {
+  if (!currentCloudlessIdIsOnline()) {
+    throw new Error("Connect to live presence before catching a flare.");
+  }
+  const matched = await flareRpc("catch_open_flare", { flare_id: flare.id });
+  await openFlareChat(matched);
+  refreshFlareInbox().catch((error) =>
+    showToast(`The chat is open, but the flare list could not refresh: ${error.message}`));
+}
+
+async function openFlareChat(flare) {
+  if (!flare || flare.mode !== "open" || flare.status !== "matched") return;
+  if (state.flareMessageChannel) {
+    await state.cloudClient.removeChannel(state.flareMessageChannel);
+    state.flareMessageChannel = null;
+  }
+  state.activeFlare = { ...flare };
+  state.flareMessages = [];
+  state.flareMessageIds = new Set();
+  state.flarePeerDeviceId = null;
+  $("#flare-chat").classList.remove("hidden");
+  renderFlareChat();
+  await loadFlareMessages();
+  const channel = state.cloudClient.channel(`flare-messages:${flare.id}`)
+    .on("postgres_changes", {
+      event: "INSERT",
+      schema: "public",
+      table: "flare_messages",
+      filter: `flare_id=eq.${flare.id}`
+    }, ({ new: row }) => {
+      receiveFlareMessage(row).catch((error) =>
+        showToast(`Could not decrypt a temporary chat message: ${error.message}`));
+    })
+    .subscribe((status, error) => {
+      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        showToast(`Temporary chat updates are unavailable: ${error && error.message || status}`);
+      }
+    });
+  state.flareMessageChannel = channel;
+  await loadFlareMessages();
+  if (flare.sender_revealed && flare.recipient_revealed) {
+    await revealFlarePeerProfile();
+  }
+  $("#flare-chat-input").focus();
+}
+
+async function loadFlareMessages() {
+  if (!state.activeFlare) return;
+  const { data, error } = await state.cloudClient.from("flare_messages")
+    .select("id,sender_id,body,created_at")
+    .eq("flare_id", state.activeFlare.id)
+    .order("created_at", { ascending: true });
+  if (error) throw new Error(`Could not load temporary chat messages: ${error.message}`);
+  for (const row of data || []) await receiveFlareMessage(row);
+}
+
+async function getFlarePeerPublicKey(flare) {
+  const { data, error } = await state.cloudClient.rpc("get_flare_peer_key", { flare_id: flare.id });
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+async function deriveFlareEncryptionKey(sharedBits, salt, flareId, messageId, senderId, recipientId, usage) {
+  const hkdfKey = await crypto.subtle.importKey("raw", sharedBits, "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({
+    name: "HKDF",
+    hash: "SHA-256",
+    salt,
+    info: encoder.encode(`cloudless-flare:${flareId}:${messageId}:${senderId}:${recipientId}`)
+  }, hkdfKey, { name: "AES-GCM", length: 256 }, false, [usage]);
+}
+
+async function encryptFlareMessage(flare, messageId, body) {
+  const peerKey = await getFlarePeerPublicKey(flare);
+  const senderId = state.accountUserId;
+  const recipientId = flare.sender_id === senderId ? flare.recipient_id : flare.sender_id;
+  const encryptFor = async (publicKey) => {
+    const importedKey = await crypto.subtle.importKey(
+      "jwk", publicKey, { name: "ECDH", namedCurve: "P-256" }, false, []
+    );
+    const ephemeral = await crypto.subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]
+    );
+    const sharedBits = await crypto.subtle.deriveBits(
+      { name: "ECDH", public: importedKey }, ephemeral.privateKey, 256
+    );
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const key = await deriveFlareEncryptionKey(
+      sharedBits, salt, flare.id, messageId, senderId, recipientId, "encrypt"
+    );
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoder.encode(body));
+    return {
+      ephemeralKey: await crypto.subtle.exportKey("jwk", ephemeral.publicKey),
+      salt: toBase64(salt),
+      iv: toBase64(iv),
+      ciphertext: toBase64(ciphertext)
+    };
+  };
+  return JSON.stringify({
+    version: 1,
+    sender: await encryptFor(state.data.users.profile.publicKey),
+    recipient: await encryptFor(peerKey)
+  });
+}
+
+async function receiveFlareMessage(row) {
+  if (!state.activeFlare || !row || state.flareMessageIds.has(row.id)) return;
+  const flare = state.activeFlare;
+  if (row.sender_id !== flare.sender_id && row.sender_id !== flare.recipient_id) return;
+  let packet;
+  try {
+    packet = JSON.parse(row.body);
+  } catch {
+    throw new Error("The encrypted message envelope is malformed.");
+  }
+  const envelope = packet && packet.version === 1
+    ? row.sender_id === state.accountUserId ? packet.sender : packet.recipient
+    : null;
+  if (!envelope || !envelope.ephemeralKey ||
+      typeof envelope.salt !== "string" || typeof envelope.iv !== "string" ||
+      typeof envelope.ciphertext !== "string") {
+    throw new Error("The encrypted message envelope is invalid.");
+  }
+  const ownProfile = state.data.users.profile;
+  const privateKey = await crypto.subtle.importKey(
+    "jwk", ownProfile.privateKey, { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]
+  );
+  const ephemeralKey = await crypto.subtle.importKey(
+    "jwk", envelope.ephemeralKey, { name: "ECDH", namedCurve: "P-256" }, false, []
+  );
+  const sharedBits = await crypto.subtle.deriveBits(
+    { name: "ECDH", public: ephemeralKey }, privateKey, 256
+  );
+  const recipientId = row.sender_id === flare.sender_id ? flare.recipient_id : flare.sender_id;
+  const key = await deriveFlareEncryptionKey(
+    sharedBits, fromBase64(envelope.salt), flare.id, row.id, row.sender_id, recipientId, "decrypt"
+  );
+  const cleartext = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: fromBase64(envelope.iv) }, key, fromBase64(envelope.ciphertext)
+  );
+  const body = decoder.decode(cleartext);
+  if (!body.trim() || body.length > MAX_MESSAGE_LENGTH) {
+    throw new Error("The message is empty or exceeds the size limit.");
+  }
+  state.flareMessageIds.add(row.id);
+  state.flareMessages.push({
+    id: row.id,
+    senderId: row.sender_id,
+    body,
+    createdAt: row.created_at || nowIso()
+  });
+  state.flareMessages.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  renderFlareMessages();
+}
+
+async function sendFlareMessage(event) {
+  event.preventDefault();
+  const body = $("#flare-chat-input").value.trim();
+  const flare = state.activeFlare;
+  if (!body || !flare) return;
+  const messageId = newId();
+  try {
+    const encryptedBody = await encryptFlareMessage(flare, messageId, body);
+    const { data, error } = await state.cloudClient.from("flare_messages").insert({
+      id: messageId,
+      flare_id: flare.id,
+      sender_id: state.accountUserId,
+      body: encryptedBody
+    }).select("id,sender_id,body,created_at").single();
+    if (error) throw new Error(error.message);
+    $("#flare-chat-input").value = "";
+    if (!state.flareMessageIds.has(data.id)) {
+      state.flareMessageIds.add(data.id);
+      state.flareMessages.push({
+        id: data.id,
+        senderId: data.sender_id,
+        body,
+        createdAt: data.created_at || nowIso()
+      });
+      renderFlareMessages();
+    }
+  } catch (error) {
+    showToast(`Could not send the encrypted temporary message: ${error.message}`);
+  }
+}
+
+function renderFlareMessages() {
+  const list = $("#flare-chat-messages");
+  list.replaceChildren();
+  if (!state.flareMessages.length) {
+    const empty = document.createElement("p");
+    empty.className = "flare-chat-empty";
+    empty.textContent = "A quiet space for two. Say hello when you're ready.";
+    list.append(empty);
+    return;
+  }
+  for (const message of state.flareMessages) {
+    const bubble = document.createElement("div");
+    bubble.className = `flare-message${message.senderId === state.accountUserId ? " mine" : ""}`;
+    bubble.append(document.createTextNode(message.body));
+    const time = document.createElement("time");
+    time.textContent = new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    bubble.append(time);
+    list.append(bubble);
+  }
+  list.scrollTop = list.scrollHeight;
+}
+
+function renderFlareChat() {
+  const flare = state.activeFlare;
+  if (!flare) return;
+  const remaining = Date.parse(flare.expires_at) - Date.now();
+  if (remaining <= 0) {
+    expireFlareNow(flare.id).catch((error) =>
+      showToast(`Could not close the expired chat: ${error.message}`));
+    return;
+  }
+  const isSender = flare.sender_id === state.accountUserId;
+  $("#flare-chat-title").textContent = isSender ? "Signal-A ↔ Signal-B" : "Signal-B ↔ Signal-A";
+  $("#flare-chat-timer").textContent = `${countdownText(flare.expires_at)} remaining`;
+  const ownReveal = isSender ? flare.sender_revealed : flare.recipient_revealed;
+  const mutualReveal = flare.sender_revealed && flare.recipient_revealed;
+  const revealButton = $("#flare-reveal");
+  revealButton.disabled = ownReveal;
+  revealButton.textContent = ownReveal ? "Reveal sent" : "Reveal Cloudless ID";
+  $("#flare-reveal-status").textContent = mutualReveal
+    ? "You both chose to reveal your Cloudless IDs."
+    : ownReveal
+      ? "Your ID is ready to reveal if they choose too."
+      : "Both people stay anonymous until you choose otherwise.";
+  $("#flare-peer-profile").classList.toggle("hidden", !mutualReveal);
+}
+
+async function revealFlareIdentity() {
+  const flare = state.activeFlare;
+  if (!flare) return;
+  try {
+    const reveal = await flareRpc("reveal_flare_identity", { flare_id: flare.id });
+    state.activeFlare = {
+      ...flare,
+      sender_revealed: reveal.sender_revealed,
+      recipient_revealed: reveal.recipient_revealed
+    };
+    renderFlareChat();
+    if (reveal.sender_revealed && reveal.recipient_revealed) await revealFlarePeerProfile();
+  } catch (error) {
+    showToast(`Could not reveal your Cloudless ID: ${error.message}`);
+  }
+}
+
+async function revealFlarePeerProfile() {
+  if (!state.activeFlare || state.flarePeerDeviceId) return;
+  const deviceId = await flareRpc("get_flare_peer_device", { flare_id: state.activeFlare.id });
+  await refreshPublicProfiles([deviceId]);
+  state.flarePeerDeviceId = deviceId;
+  const profile = state.publicProfiles.get(deviceId);
+  const peer = $("#flare-peer-profile");
+  peer.replaceChildren();
+  const identity = document.createElement("span");
+  identity.textContent = `${profile && profile.name || "Cloudless contact"} · ${deviceId}`;
+  peer.append(identity);
+  const add = document.createElement("button");
+  add.className = "text-button";
+  add.type = "button";
+  add.textContent = "Add Contact";
+  add.addEventListener("click", addFlarePeerContact);
+  peer.append(add);
+  peer.classList.remove("hidden");
+}
+
+async function addFlarePeerContact() {
+  const deviceId = state.flarePeerDeviceId;
+  if (!deviceId || !state.data) return;
+  if (!state.data.contacts.some((contact) => contact.deviceId === deviceId)) {
+    const profile = state.publicProfiles.get(deviceId);
+    state.data.contacts.push({ deviceId, name: profile && profile.name || deviceId, updatedAt: nowIso() });
+    try {
+      await flareRpc("register_flare_contact", { contact_device_id: deviceId });
+      await persistData();
+    } catch (error) {
+      state.data.contacts = state.data.contacts.filter((contact) => contact.deviceId !== deviceId);
+      showToast(`Could not add this Cloudless contact: ${error.message}`);
+      return;
+    }
+  }
+  renderAll();
+  showToast("Contact added.");
+}
+
+async function openSosConversation(flareId) {
+  const flare = state.flares.find((item) => item.id === flareId);
+  if (!flare) throw new Error("This SOS is no longer active.");
+  const deviceId = state.sosPeers.get(flareId) && state.sosPeers.get(flareId).deviceId ||
+    await flareRpc("get_flare_peer_device", { flare_id: flareId });
+  if (!deviceId) throw new Error("The Cloudless contact could not be found.");
+  if (!state.data.contacts.some((contact) => contact.deviceId === deviceId)) {
+    const profile = state.publicProfiles.get(deviceId);
+    state.data.contacts.push({
+      deviceId,
+      name: profile && profile.name || deviceId,
+      updatedAt: nowIso()
+    });
+    try {
+      await persistData();
+    } catch (error) {
+      state.data.contacts = state.data.contacts.filter((contact) => contact.deviceId !== deviceId);
+      throw new Error(`Could not open the SOS conversation: ${error.message}`);
+    }
+  }
+  switchView("messages");
+  selectConversation(deviceId);
+}
+
+async function expireFlareNow(flareId) {
+  if (state.expiringFlares.has(flareId)) return;
+  state.expiringFlares.add(flareId);
+  if (state.activeFlare && state.activeFlare.id === flareId) closeFlareChat();
+  state.flares = state.flares.filter((flare) => flare.id !== flareId);
+  state.sosPeers.delete(flareId);
+  renderFlareInbox();
+  renderContacts();
+  renderChat();
+  try {
+    await flareRpc("expire_flare", { flare_id: flareId });
+  } finally {
+    state.expiringFlares.delete(flareId);
+  }
+}
+
+async function closeFlareChat(removeChannel = true) {
+  const channel = state.flareMessageChannel;
+  state.flareMessageChannel = null;
+  state.activeFlare = null;
+  state.flareMessages = [];
+  state.flareMessageIds.clear();
+  state.flarePeerDeviceId = null;
+  $("#flare-chat").classList.add("hidden");
+  $("#flare-peer-profile").replaceChildren();
+  if (removeChannel && channel && state.cloudClient) {
+    try {
+      await state.cloudClient.removeChannel(channel);
+    } catch (error) {
+      showToast(`Temporary chat closed, but its realtime channel could not be removed: ${error.message}`);
+    }
+  }
+}
+
+function tickFlareUi() {
+  renderFlareInbox();
+  document.querySelectorAll(".sos-contact-badge[data-expires-at]").forEach((badge) => {
+    badge.textContent = `✳ SOS Active · ${countdownText(badge.dataset.expiresAt)}`;
+  });
+  if (state.activeFlare) renderFlareChat();
+  else renderSosChatBanner();
+  if (state.activeGroupId) renderChat();
+  for (const flare of state.flares) {
+    if (Date.parse(flare.expires_at) <= Date.now()) {
+      expireFlareNow(flare.id).catch((error) =>
+        showToast(`Could not expire a Signal Flare: ${error.message}`));
+    }
+  }
+}
+
+function renderSosChatBanner() {
+  const banner = $("#sos-chat-banner");
+  const flare = state.flares.find((item) => item.mode === "sos" &&
+    Date.parse(item.expires_at) > Date.now() &&
+    state.sosPeers.get(item.id) &&
+    state.sosPeers.get(item.id).deviceId === state.activeContactId);
+  if (!flare || state.activeGroupId || !state.activeContactId) {
+    banner.classList.add("hidden");
+    return;
+  }
+  const peer = state.sosPeers.get(flare.id);
+  banner.textContent = `✳ SOS Active · ${countdownText(flare.expires_at)} · ${peer && peer.name || "Contact"}`;
+  banner.classList.remove("hidden");
 }
 
 function contactName(contact) {
@@ -1733,6 +2568,7 @@ function renderChat() {
   if (!active) {
     state.detailsOpen = false;
     $("#message-layout").classList.remove("details-open");
+    renderSosChatBanner();
     setComposerEnabled(!!state.data);
     return;
   }
@@ -1750,6 +2586,27 @@ function renderChat() {
     $("#details-name").textContent = contactName(contact);
     $("#details-id").textContent = contact.deviceId;
     $("#details-bio").textContent = publicProfile && publicProfile.bio || "No bio shared.";
+  }
+  const gcLife = $("#gc-life");
+  const dmVibe = $("#dm-vibe");
+  gcLife.replaceChildren();
+  dmVibe.replaceChildren();
+  if (group) {
+    const ownId = state.data.users.profile.deviceId;
+    const life = window.useGcLife.getGcLife(messagesForGroup(group.id), ownId);
+    for (let index = 0; index < 5; index += 1) {
+      const bar = document.createElement("span");
+      bar.className = `gc-bar${index < life.remainingLife ? " active" : ""}`;
+      gcLife.append(bar);
+    }
+    if (life.remainingLife === 0) {
+      gcLife.title = `Signal depleted — recharges in ${window.useGcLife.formatCountdown(life.rechargeMs)}`;
+    } else {
+      gcLife.title = `${life.remainingLife} of 5 signal bars remaining`;
+    }
+  } else if (contact) {
+    const badges = window.calculateDmVibe(messagesFor(contact.deviceId));
+    dmVibe.textContent = badges.join(" · ");
   }
   const list = $("#messages");
   const conversationKey = group ? `group:${group.id}` : `contact:${contact.deviceId}`;
@@ -1779,7 +2636,19 @@ function renderChat() {
     row.className = `message-row${mine ? " mine" : ""}${continuesPrevious ? " group-continuation" : ""}`;
     const bubble = document.createElement("div");
     bubble.className = "message-bubble";
-    if (group && !mine) {
+    const deadDropPayload = message.kind === "dead_drop"
+      ? (message.metadata && message.metadata.type === "dead_drop"
+          ? message.metadata
+          : (() => {
+              try {
+                return JSON.parse((message.body || "").replace(/^DEAD_DROP:/, ""));
+              } catch { return null; }
+            })())
+      : null;
+    if (deadDropPayload) {
+      bubble.className = "message-bubble dead-drop-bubble";
+      bubble.append(renderDeadDropCard(deadDropPayload));
+    } else if (group && !mine) {
       const author = document.createElement("span");
       author.className = "message-author";
       author.textContent = displayMemberName(message.senderId);
@@ -1811,6 +2680,7 @@ function renderChat() {
   } else {
     list.scrollTop = previousScrollTop;
   }
+  renderSosChatBanner();
   setComposerEnabled(!!state.data);
 }
 
@@ -1828,7 +2698,11 @@ function renderContacts() {
   }
   for (const contact of contacts) {
     const row = document.createElement("div");
-    row.className = "contact-row";
+    const activeSos = state.flares.find((flare) => flare.mode === "sos" &&
+      Date.parse(flare.expires_at) > Date.now() &&
+      state.sosPeers.get(flare.id) &&
+      state.sosPeers.get(flare.id).deviceId === contact.deviceId);
+    row.className = `contact-row${activeSos ? " sos-active" : ""}`;
     const avatar = document.createElement("span");
     avatar.className = "avatar";
     const publicProfile = state.publicProfiles.get(contact.deviceId);
@@ -1850,6 +2724,13 @@ function renderContacts() {
     id.className = "contact-id";
     id.textContent = contact.deviceId;
     copy.append(id);
+    if (activeSos) {
+      const badge = document.createElement("span");
+      badge.className = "contact-bio sos-contact-badge";
+      badge.dataset.expiresAt = activeSos.expires_at;
+      badge.textContent = `✳ SOS Active · ${countdownText(activeSos.expires_at)}`;
+      copy.append(badge);
+    }
     const actions = document.createElement("div");
     actions.className = "contact-actions";
     const messageButton = document.createElement("button");
@@ -1866,6 +2747,15 @@ function renderContacts() {
     renameButton.setAttribute("aria-label", `Edit saved name for ${contactName(contact)}`);
     renameButton.addEventListener("click", () => openEditContactModal(contact.deviceId));
     actions.append(messageButton, renameButton);
+    if (activeSos) {
+      const sosButton = document.createElement("button");
+      sosButton.className = "text-button sos-contact-button";
+      sosButton.type = "button";
+      sosButton.textContent = "Open SOS";
+      sosButton.addEventListener("click", () => openSosConversation(activeSos.id)
+        .catch((error) => showToast(error.message)));
+      actions.append(sosButton);
+    }
     row.append(avatar, copy, actions);
     list.append(row);
   }
@@ -1888,7 +2778,7 @@ function createPresenceIndicator(presence) {
       : presence.activity === "idle"
         ? "idle"
         : "online";
-  dot.className = "presence-dot" + (variant ? " " + variant : "");
+  dot.className = `presence-dot${variant ? ` ${variant}` : ""}`;
   dot.setAttribute("aria-hidden", "true");
   const label = document.createElement("span");
   label.textContent = presenceLabel(presence);
@@ -1896,7 +2786,7 @@ function createPresenceIndicator(presence) {
   if (presence && presence.statusText) {
     const status = document.createElement("span");
     status.className = "presence-custom";
-    status.textContent = "· " + presence.statusText;
+    status.textContent = `· ${presence.statusText}`;
     indicator.append(status);
   }
   return indicator;
@@ -2042,7 +2932,7 @@ async function saveProfile(event) {
     return;
   }
   if (statusText.length > MAX_PROFILE_STATUS_LENGTH) {
-    showToast("Your status must be " + MAX_PROFILE_STATUS_LENGTH + " characters or fewer.");
+    showToast(`Your status must be ${MAX_PROFILE_STATUS_LENGTH} characters or fewer.`);
     return;
   }
   const previous = {
@@ -2064,7 +2954,7 @@ async function saveProfile(event) {
     await registerCloudDevice();
     updateIdentityUI();
     renderAll();
-    publishPresence().catch((error) => showToast("Could not update your live status: " + error.message));
+    publishPresence().catch((error) => showToast(`Could not update your live status: ${error.message}`));
     showToast("Your profile is saved and shared.");
   } catch (error) {
     if (!vaultSaved) Object.assign(profile, previous);
@@ -2077,6 +2967,7 @@ async function saveProfile(event) {
 
 function renderAll() {
   renderConversations();
+  if (state.activeDrawer) renderDrawerList(state.activeDrawer);
   renderChat();
   renderContacts();
   renderPresenceDirectory();
@@ -2462,9 +3353,14 @@ async function saveContactFromModal() {
     await persistData();
     closeModal();
     renderAll();
+    const { error: trustError } = await state.cloudClient.rpc("register_flare_contact", {
+      contact_device_id: id
+    });
     refreshPublicProfiles([id]).catch((error) =>
       showToast(`Could not load this contact's profile: ${error.message}`));
-    showToast("Contact added.");
+    showToast(trustError
+      ? `Contact added. SOS will be available once this ID is registered: ${trustError.message}`
+      : "Contact added.");
   } catch (error) {
     if (state.data) state.data.contacts = previousContacts;
     showModalError(error.message);
@@ -2481,9 +3377,233 @@ function createMessagePacket(contact, body) {
   };
 }
 
+async function openPublishResearchModal() {
+  openModal({
+    eyebrow: "RESEARCH",
+    title: "Publish a research note",
+    intro: "Share a concise note, source links, and tags.",
+    fields: [
+      { id: "research-title", label: "Title", type: "text", placeholder: "What did you discover?" },
+      { id: "research-summary", label: "Markdown summary", multiline: true, placeholder: "Write a calm, useful summary…" },
+      { id: "research-links", label: "Reference links", type: "text", placeholder: "Cloudless, https://example.com" },
+      { id: "research-tags", label: "Tags", type: "text", placeholder: "privacy, web3, cryptography" }
+    ],
+    buttons: [
+      { label: "Cancel" },
+      {
+        label: "Publish to Explore",
+        primary: true,
+        action: async () => publishResearch(true)
+      }
+    ]
+  });
+  const visibility = document.createElement("div");
+  visibility.className = "form-field";
+  const label = document.createElement("label");
+  label.textContent = "Visibility";
+  const select = document.createElement("select");
+  select.id = "research-visibility";
+  select.innerHTML = '<option value="public">Publish to Explore</option><option value="chat">Send to chat</option>';
+  visibility.append(label, select);
+  $("#modal-body").append(visibility);
+}
+
+async function publishResearch(_publicDefault) {
+  const title = $("#research-title").value.trim();
+  const summary = $("#research-summary").value.trim();
+  if (!title || !summary) {
+    showModalError("Add a title and summary.");
+    return;
+  }
+  const linksText = $("#research-links").value.trim();
+  const links = linksText
+    ? linksText.split(",").map((item) => item.trim()).filter(Boolean).map((url, index) => ({
+        label: /^https?:\/\//i.test(url) ? `Source ${index + 1}` : url,
+        url: /^https?:\/\//i.test(url) ? url : `https://${url}`
+      }))
+    : [];
+  const tags = $("#research-tags").value.split(",").map((tag) => tag.trim().toLowerCase()).filter(Boolean);
+  if (!state.cloudClient || !state.accountUserId) {
+    showModalError("Sign in before publishing research.");
+    return;
+  }
+  try {
+    const { data, error } = await state.cloudClient.from("research_posts").insert({
+      author_id: state.accountUserId,
+      title,
+      summary,
+      links,
+      tags,
+      is_public: $("#research-visibility").value === "public"
+    }).select().single();
+    if (error) throw error;
+    closeModal();
+    state.researchPosts = [data, ...state.researchPosts];
+    renderResearchFeed();
+    switchView("research");
+    showToast("Research note published.");
+  } catch (error) {
+    showModalError(`Could not publish: ${error.message}`);
+  }
+}
+
+async function loadPublicResearch() {
+  if (!state.cloudClient) return;
+  try {
+    const { data, error } = await state.cloudClient
+      .from("research_posts")
+      .select("*")
+      .eq("is_public", true)
+      .order("created_at", { ascending: false });
+    if (error) throw error;
+    state.researchPosts = data || [];
+    renderResearchFeed();
+  } catch (error) {
+    showToast(`Could not load research: ${error.message}`);
+  }
+}
+
+function renderResearchFeed() {
+  const feed = $("#research-feed");
+  const tagsRoot = $("#research-tags");
+  if (!feed || !tagsRoot) return;
+  const search = ($("#research-search").value || "").trim().toLowerCase();
+  const allTags = [...new Set(state.researchPosts.flatMap((post) => post.tags || []))];
+  tagsRoot.replaceChildren();
+  const allButton = document.createElement("button");
+  allButton.type = "button";
+  allButton.className = `research-tag${!state.researchTag ? " active" : ""}`;
+  allButton.textContent = "All";
+  allButton.addEventListener("click", () => { state.researchTag = ""; renderResearchFeed(); });
+  tagsRoot.append(allButton);
+  allTags.forEach((tag) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `research-tag${state.researchTag === tag ? " active" : ""}`;
+    button.textContent = `#${tag}`;
+    button.addEventListener("click", () => { state.researchTag = tag; renderResearchFeed(); });
+    tagsRoot.append(button);
+  });
+  const filtered = state.researchPosts.filter((post) =>
+    (!state.researchTag || (post.tags || []).includes(state.researchTag)) &&
+    (!search || `${post.title} ${post.summary} ${(post.tags || []).join(" ")}`.toLowerCase().includes(search))
+  );
+  feed.replaceChildren();
+  if (!filtered.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-research";
+    empty.innerHTML = '<strong>No matching research posts.</strong><span>Try another tag or publish a note.</span>';
+    feed.append(empty);
+    return;
+  }
+  filtered.forEach((post) => {
+    const card = document.createElement("article");
+    card.className = "research-card";
+    const title = document.createElement("h2");
+    title.textContent = post.title;
+    const summary = document.createElement("p");
+    summary.textContent = post.summary;
+    const links = document.createElement("div");
+    links.className = "research-links";
+    (post.links || []).forEach((link) => {
+      const anchor = document.createElement("a");
+      anchor.href = link.url;
+      anchor.target = "_blank";
+      anchor.rel = "noopener noreferrer";
+      anchor.textContent = link.label || "Source";
+      links.append(anchor);
+    });
+    card.append(title, summary, links);
+    feed.append(card);
+  });
+}
+
+function openDeadDropModal() {
+  openModal({
+    eyebrow: "ENCRYPTED NOTE",
+    title: "Create a dead drop",
+    intro: "The clue is visible. The hidden message opens only with the exact answer.",
+    fields: [
+      { id: "dead-drop-clue", label: "Clue", type: "text", placeholder: "The cafe where we spilled chai" },
+      { id: "dead-drop-answer", label: "Secret answer", type: "password", placeholder: "A passphrase" },
+      { id: "dead-drop-hidden", label: "Hidden message", multiline: true, placeholder: "Write the secret…" }
+    ],
+    buttons: [
+      { label: "Cancel" },
+      {
+        label: "Encrypt & add",
+        primary: true,
+        action: async () => {
+          const clue = $("#dead-drop-clue").value.trim();
+          const answer = $("#dead-drop-answer").value;
+          const hidden = $("#dead-drop-hidden").value.trim();
+          if (!clue || !answer || !hidden) {
+            showModalError("Add a clue, secret answer, and hidden message.");
+            return;
+          }
+          try {
+            const payload = await window.cryptoDeadDrop.encryptDeadDrop(clue, answer, hidden);
+            state.pendingDeadDrop = payload;
+            $("#message-input").value = `DEAD_DROP:${JSON.stringify(payload)}`;
+            closeModal();
+            $("#message-form").requestSubmit();
+          } catch (error) {
+            showModalError(`Could not encrypt the dead drop: ${error.message}`);
+          }
+        }
+      }
+    ]
+  });
+}
+
+function renderDeadDropCard(payload) {
+  const card = document.createElement("div");
+  card.className = "dead-drop-card";
+  const clue = document.createElement("span");
+  clue.className = "dead-drop-clue";
+  clue.textContent = `⌑ ${payload.clue}`;
+  const unlock = document.createElement("div");
+  unlock.className = "dead-drop-unlock";
+  const input = document.createElement("input");
+  input.type = "password";
+  input.placeholder = "Secret answer";
+  input.setAttribute("aria-label", "Secret answer");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "Unlock";
+  unlock.append(input, button);
+  const reveal = document.createElement("div");
+  reveal.className = "dead-drop-reveal";
+  reveal.hidden = true;
+  button.addEventListener("click", async () => {
+    try {
+      const plaintext = await window.cryptoDeadDrop.decryptDeadDrop(payload, input.value);
+      reveal.textContent = plaintext;
+      reveal.hidden = false;
+      input.disabled = true;
+      button.disabled = true;
+    } catch (_error) {
+      card.classList.remove("shake");
+      void card.offsetWidth;
+      card.classList.add("shake");
+    }
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") button.click();
+  });
+  card.append(clue, unlock, reveal);
+  return card;
+}
+
 async function sendMessage(event) {
   event.preventDefault();
   const body = $("#message-input").value.trim();
+  const deadDropPayload = body.startsWith("DEAD_DROP:")
+    ? (() => {
+        try { return JSON.parse(body.slice("DEAD_DROP:".length)); }
+        catch (_error) { return null; }
+      })()
+    : null;
   const contact = conversationContacts().find((item) => item.deviceId === state.activeContactId);
   const group = state.data && state.data.groups.find((item) => item.id === state.activeGroupId);
   if (!body || (!contact && !group) || !state.data) return;
@@ -2493,7 +3613,7 @@ async function sendMessage(event) {
   }
   try {
     if (group) {
-      await sendGroupMessage(group, body);
+      await sendGroupMessage(group, body, deadDropPayload);
       return;
     }
     const packet = createMessagePacket(contact, body);
@@ -2505,6 +3625,8 @@ async function sendMessage(event) {
       timestamp: packet.timestamp,
       updatedAt: packet.timestamp,
       body,
+      kind: deadDropPayload ? "dead_drop" : "text",
+      metadata: deadDropPayload || {},
       status: "queued",
       deliveryStatus: "pending",
       packet
@@ -2525,7 +3647,7 @@ async function sendMessage(event) {
   }
 }
 
-async function sendGroupMessage(group, body) {
+async function sendGroupMessage(group, body, deadDropPayload = null) {
   const ownDeviceId = state.data.users.profile.deviceId;
   const recipientIds = group.memberIds.filter((deviceId) => deviceId !== ownDeviceId);
   if (recipientIds.length < 2) throw new Error("This group no longer has enough members.");
@@ -2539,7 +3661,9 @@ async function sendGroupMessage(group, body) {
     groupMessageId,
     senderId: ownDeviceId,
     timestamp,
-    body
+    body,
+    kind: deadDropPayload ? "dead_drop" : "text",
+    metadata: deadDropPayload || {}
   })}`;
   const outboxRecords = await Promise.all(recipientIds.map(async (recipientId) => {
     const packet = createMessagePacket({ deviceId: recipientId }, payload);
@@ -2556,6 +3680,7 @@ async function sendGroupMessage(group, body) {
       updatedAt: timestamp,
       body,
       kind: "group_message",
+      metadata: deadDropPayload || {},
       groupId: group.id,
       groupMessageId,
       status: "queued",
@@ -2650,6 +3775,10 @@ async function registerCloudDevice() {
     device_id: identity.deviceId
   }, { onConflict: "device_id" });
   if (profileError) throw new Error(`Could not register this Cloudless ID: ${profileError.message}`);
+  const { error: flareDeviceError } = await state.cloudClient.rpc("set_flare_active_device", {
+    device_id: identity.deviceId
+  });
+  if (flareDeviceError) throw new Error(`Could not prepare Signal Flare for this ID: ${flareDeviceError.message}`);
   const { error: keyError } = await state.cloudClient.from("device_public_keys").upsert({
     device_id: identity.deviceId,
     public_key: identity.publicKey,
@@ -2700,6 +3829,7 @@ async function receiveQueuedCloudMessages() {
       showToast(`Could not save an encrypted message: ${error.message}`);
     }
   }
+  await retryPendingGroupPackets();
   await acknowledgeQueuedCloudMessages(acknowledged);
 }
 
@@ -2709,6 +3839,19 @@ async function sendCloudAcknowledgement(packet) {
     senderId: state.data.users.profile.deviceId,
     recipientId: packet.senderId
   });
+}
+
+async function retryPendingGroupPackets() {
+  for (const [packetId, entry] of [...state.pendingGroupPackets]) {
+    try {
+      if (await receiveCloudMessage(entry.packet)) {
+        state.pendingGroupPackets.delete(packetId);
+        await acknowledgeQueuedCloudMessages([packetId]);
+      }
+    } catch (error) {
+      showToast(`Could not save an encrypted message: ${error.message}`);
+    }
+  }
 }
 
 async function sendCloudEvent(topic, event, payload) {
@@ -2775,6 +3918,7 @@ async function receiveGroupPacket(packet, payload) {
         throw new Error("This group ID conflicts with a group already in your cloud profile.");
       }
       await sendCloudAcknowledgement(packet);
+      await retryPendingGroupPackets();
       return true;
     }
     const group = {
@@ -2799,6 +3943,7 @@ async function receiveGroupPacket(packet, payload) {
       .catch((error) => showToast(`Could not load group member profiles: ${error.message}`));
     showToast(`Group invitation received: ${group.name}.`);
     await sendCloudAcknowledgement(packet);
+    await retryPendingGroupPackets();
     return true;
   }
 
@@ -2806,8 +3951,17 @@ async function receiveGroupPacket(packet, payload) {
     throw new Error("The encrypted group packet type is not supported.");
   }
   const group = state.data.groups.find((item) => item.id === payload.groupId);
+  if (!group) {
+    if (!state.pendingGroupPackets.has(packet.id)) {
+      state.pendingGroupPackets.set(packet.id, { packet, payload });
+      window.setTimeout(() => {
+        retryPendingGroupPackets().catch((error) =>
+          showToast(`Could not save an encrypted message: ${error.message}`));
+      }, 750);
+    }
+    return false;
+  }
   if (
-    !group ||
     payload.senderId !== packet.senderId ||
     !group.memberIds.includes(packet.senderId) ||
     !group.memberIds.includes(ownDeviceId) ||
@@ -2835,6 +3989,7 @@ async function receiveGroupPacket(packet, payload) {
     timestamp: payload.timestamp,
     body: payload.body,
     kind: "group_message",
+    metadata: payload.metadata || {},
     groupId: group.id,
     groupMessageId: payload.groupMessageId,
     status: "received",
@@ -2930,12 +4085,17 @@ async function receiveCloudMessage(packet) {
         updatedAt: nowIso()
       });
     }
+    const directDeadDrop = body.startsWith("DEAD_DROP:")
+      ? (() => { try { return JSON.parse(body.slice("DEAD_DROP:".length)); } catch { return null; } })()
+      : null;
     state.data.messages.push({
       id: packet.id,
       senderId: packet.senderId,
       recipientId: packet.recipientId,
       timestamp: packet.timestamp,
       body,
+      kind: directDeadDrop ? "dead_drop" : "text",
+      metadata: directDeadDrop || {},
       status: "received",
       updatedAt: nowIso()
     });
@@ -3095,6 +4255,7 @@ async function copyDeviceId() {
 
 function handleClick(event) {
   if (event.target.closest("#theme-toggle")) toggleTheme();
+  if (event.target.closest("#fire-flare")) openFlareModal();
   const nav = event.target.closest("[data-view]");
   if (nav) switchView(nav.dataset.view);
   if (event.target.closest("#connect-vault") || event.target.closest("#settings-connect")) {
@@ -3167,13 +4328,46 @@ function handleClick(event) {
 }
 
 async function initialize() {
+  if (window.location.pathname.startsWith("/app")) {
+    document.body.classList.add("app-route");
+  }
   applyTheme("dark");
+  state.gcLifeTimer = window.setInterval(() => {
+    if (state.activeGroupId) renderChat();
+    tickFlareUi();
+  }, 1000);
   document.addEventListener("click", handleClick);
+  $("#flare-chat-close").addEventListener("click", () => closeFlareChat());
+  $("#flare-reveal").addEventListener("click", revealFlareIdentity);
+  $("#flare-chat-form").addEventListener("submit", sendFlareMessage);
+  $("#flare-chat-input").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      $("#flare-chat-form").requestSubmit();
+    }
+  });
   $("#landing-sign-in").addEventListener("click", () => openEmailSignInModal());
   $("#landing-sign-in-hero").addEventListener("click", () => openEmailSignInModal());
   document.addEventListener("pointerdown", notePresenceActivity, { passive: true });
   document.addEventListener("keydown", notePresenceActivity);
   $("#message-form").addEventListener("submit", sendMessage);
+  $("#dead-drop-trigger").addEventListener("click", openDeadDropModal);
+  $("#publish-research").addEventListener("click", openPublishResearchModal);
+  $("#research-empty-publish").addEventListener("click", openPublishResearchModal);
+  $("#research-search").addEventListener("input", renderResearchFeed);
+  $("#open-settings").addEventListener("click", () => switchView("settings"));
+  document.querySelectorAll("[data-drawer]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (button.dataset.drawer === "explore") {
+        closeActiveDrawer();
+        switchView("research");
+        return;
+      }
+      setActiveDrawer(state.activeDrawer === button.dataset.drawer ? null : button.dataset.drawer);
+    });
+  });
+  $("#drawer-close").addEventListener("click", closeActiveDrawer);
+  $("#drawer-search").addEventListener("input", () => renderDrawerList(state.activeDrawer));
   $("#profile-form").addEventListener("submit", saveProfile);
   $("#profile-avatar-file").addEventListener("change", handleProfileAvatarChange);
   $("#profile-name").addEventListener("input", updateProfilePreview);
@@ -3193,7 +4387,16 @@ async function initialize() {
     if (event.target === $("#modal-backdrop")) closeModal();
   });
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && state.activeDrawer) closeActiveDrawer();
     if (event.key === "Escape" && !$("#modal-backdrop").classList.contains("hidden")) closeModal();
+    if (event.key === "Escape" && !$("#flare-chat").classList.contains("hidden")) closeFlareChat();
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      switchView("messages");
+      const searchToggle = $("#search-toggle");
+      if (searchToggle) searchToggle.click();
+      $("#conversation-search").focus();
+    }
   });
   window.addEventListener("online", () => {
     setComposerEnabled(true);
@@ -3205,6 +4408,15 @@ async function initialize() {
     setComposerEnabled(false);
     $("#relay-label").textContent = "Supabase · offline";
   });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      document.title = "Cloudless — Space For The Private You";
+      refreshFlareInbox().catch((error) =>
+        showToast(`Could not refresh Signal Flare activity: ${error.message}`));
+    } else {
+      renderFlareInbox();
+    }
+  });
   $("#settings-device-id").textContent = "Sign in to load a Cloudless ID";
   setComposerEnabled(false);
   try {
@@ -3213,6 +4425,7 @@ async function initialize() {
       const restored = await restoreRememberedWorkspace();
       if (!restored) await beginCloudWorkspace();
     }
+    await loadPublicResearch();
   } catch (error) {
     state.cloudEnabled = false;
     state.cloudClient = null;

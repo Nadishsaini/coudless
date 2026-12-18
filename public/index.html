@@ -10,8 +10,11 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Doto:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./app.css?v=cloud-cloud-only-8">
+    <link rel="stylesheet" href="./app.css?v=cloud-cloud-only-6">
     <script src="./supabase-config.js" defer></script>
+    <script src="./cryptoDeadDrop.js" defer></script>
+    <script src="./useGcLife.js" defer></script>
+    <script src="./calculateDmVibe.js" defer></script>
     <script src="./app.js?v=cloud-cloud-only-8" defer></script>
   </head>
   <body>
@@ -28,13 +31,14 @@
         </nav>
         <button class="button button-outline landing-nav-signin" id="landing-sign-in" type="button">Sign in</button>
       </header>
+
       <section class="landing-hero" aria-labelledby="landing-title">
         <div class="landing-hero-copy">
           <div class="eyebrow">YOUR SPACE. YOUR SIGNAL.</div>
           <h1 id="landing-title">A place that feels like <span>yours.</span></h1>
           <p>A quieter corner of the internet for messages, small circles, and late-night conversations. Start with your email, claim a Cloudless ID, and make the space your own.</p>
           <div class="landing-hero-actions">
-            <button class="button button-primary" id="landing-sign-in-hero" type="button">Get started with email <span aria-hidden="true">→</span></button>
+            <a class="button button-primary" href="/app" id="launch-app">Launch App <span aria-hidden="true">→</span></a>
             <a class="button button-outline" href="#landing-note">Read the welcome note</a>
           </div>
           <div class="landing-trust"><span aria-hidden="true">⌑</span> Encrypted in your browser before cloud sync</div>
@@ -49,11 +53,13 @@
           <span class="landing-art-star landing-art-star-two">＋</span>
         </div>
       </section>
+
       <section class="landing-features" id="landing-features" aria-label="Cloudless features">
         <article class="landing-feature"><span>01 / YOUR ID</span><h2>A name that's yours.</h2><p>Create a Cloudless ID without attaching a phone number. Bring your people together on your terms.</p></article>
         <article class="landing-feature" id="landing-privacy"><span>02 / PRIVATE BY DESIGN</span><h2>Keep chats in your hands.</h2><p>Your recovery passphrase encrypts your profile and history in the browser before they sync to the cloud.</p></article>
         <article class="landing-feature"><span>03 / LIVE PRESENCE</span><h2>Find who's around.</h2><p>See who's online, taking a pause, or hanging out in a Discovery Room. Add a status that sounds like you.</p></article>
       </section>
+
       <section class="landing-note" id="landing-note" aria-labelledby="landing-note-title">
         <div class="eyebrow">A NOTE FROM THE CREATOR</div>
         <div class="landing-note-copy">
@@ -74,6 +80,20 @@
     </main>
 
     <div class="app-shell" id="app-shell">
+      <aside class="left-icon-rail" aria-label="Cloudless navigation">
+        <button class="left-rail-button active" type="button" data-drawer="convos" title="Convos" aria-label="Convos">💬</button>
+        <button class="left-rail-button" type="button" data-drawer="groups" title="Group Chats" aria-label="Group Chats">👥</button>
+        <button class="left-rail-button" type="button" data-drawer="contacts" title="Contacts" aria-label="Contacts">📇</button>
+        <button class="left-rail-button left-rail-research" type="button" data-drawer="explore" title="Explore Research" aria-label="Explore Research">🔭</button>
+      </aside>
+      <aside class="list-drawer" id="list-drawer" aria-label="Workspace drawer" aria-hidden="true">
+        <header class="drawer-heading">
+          <strong id="drawer-title">Convos</strong>
+          <button class="icon-button" id="drawer-close" type="button" aria-label="Close drawer">×</button>
+        </header>
+        <div class="drawer-search-wrap"><input id="drawer-search" type="search" placeholder="Search" aria-label="Search drawer"></div>
+        <div class="drawer-list" id="drawer-list"></div>
+      </aside>
       <aside class="sidebar">
         <a class="brand" href="./" aria-label="Cloudless home">
           <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
@@ -81,10 +101,11 @@
         </a>
         <div class="side-label">YOUR SPACE</div>
         <nav class="navigation" aria-label="Main navigation">
-          <button class="nav-item active" type="button" data-view="messages" aria-label="Messages" title="Messages"><span class="nav-icon" aria-hidden="true">◉</span> Messages <span class="nav-count" id="message-count">0</span></button>
-          <button class="nav-item" type="button" data-view="contacts" aria-label="Contacts" title="Contacts"><span class="nav-icon" aria-hidden="true">◎</span> Contacts</button>
-          <button class="nav-item" type="button" data-view="profile" aria-label="Profile" title="Profile"><span class="nav-icon" aria-hidden="true">✳</span> Profile</button>
-          <button class="nav-item" type="button" data-view="settings" aria-label="Settings" title="Settings"><span class="nav-icon" aria-hidden="true">⚙</span> Settings</button>
+          <button class="nav-item active" type="button" data-view="messages"><span class="nav-icon" aria-hidden="true">◉</span> Messages <span class="nav-count" id="message-count">0</span></button>
+          <button class="nav-item" type="button" data-view="contacts"><span class="nav-icon" aria-hidden="true">◎</span> Contacts</button>
+          <button class="nav-item" type="button" data-view="research"><span class="nav-icon" aria-hidden="true">⌕</span> Explore research</button>
+          <button class="nav-item" type="button" data-view="profile"><span class="nav-icon" aria-hidden="true">✳</span> Profile</button>
+          <button class="nav-item" type="button" data-view="settings"><span class="nav-icon" aria-hidden="true">⚙</span> Settings</button>
         </nav>
         <div class="sidebar-bottom">
           <div class="privacy-card">
@@ -101,9 +122,11 @@
 
       <main class="main-area">
         <header class="topbar">
-          <div class="breadcrumb">Your space <span aria-hidden="true">/</span> <strong id="page-title">Messages</strong></div><div class="search-wrap" id="search-wrap"><input id="conversation-search" type="search" placeholder="Search conversations and messages" aria-label="Search conversations and messages"></div>
+          <div class="breadcrumb">Your space <span aria-hidden="true">/</span> <strong id="page-title">Messages</strong></div>
           <div class="topbar-actions">
             <div class="relay-indicator"><span class="relay-dot" aria-hidden="true"></span><span id="relay-label">Supabase cloud sync</span></div>
+            <div class="flare-inbox hidden" id="flare-inbox" aria-live="polite"></div>
+            <button class="button button-outline button-small flare-trigger" id="fire-flare" type="button">✳ Fire a Flare</button>
             <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to dark mode" aria-pressed="false" title="Switch to dark mode"><span id="theme-icon" aria-hidden="true">◐</span></button>
             <button class="button button-outline button-small" id="connect-vault" type="button"><span class="usb-icon" aria-hidden="true">↯</span> <span id="vault-button-label">Choose Cloudless ID</span></button>
           </div>
@@ -145,8 +168,8 @@
           </section>
           <div class="message-layout" id="message-layout">
             <section class="conversation-panel panel" aria-label="Conversations">
-              <div class="panel-heading"><h2>Conversations</h2><button class="icon-button" id="search-toggle" type="button" aria-label="Search conversations" aria-expanded="true" aria-controls="search-wrap">⌕</button></div>
-              
+              <div class="panel-heading"><h2>Conversations</h2><button class="icon-button" id="search-toggle" type="button" aria-label="Search conversations" aria-expanded="false" aria-controls="search-wrap">⌕</button></div>
+              <div class="search-wrap hidden" id="search-wrap"><input id="conversation-search" type="search" placeholder="Find a conversation" aria-label="Find a conversation"></div>
               <div class="conversation-list" id="conversation-list"><div class="empty-list"><span class="empty-glyph" aria-hidden="true">✳</span><strong>Your conversations will live here</strong><span>Add a contact to start a chat.</span><button class="text-button" type="button" data-action="add-contact">Add your first contact <span aria-hidden="true">→</span></button></div></div>
               <div class="list-footer"><span class="lock-small" aria-hidden="true">▣</span> Cloud history is encrypted before upload</div>
             </section>
@@ -154,15 +177,16 @@
             <section class="chat-panel panel" id="chat-panel" aria-label="Current conversation">
               <div class="chat-empty" id="chat-empty">
                 <div class="cloud-illustration" aria-hidden="true"><span class="cloud cloud-back"></span><span class="cloud cloud-front"></span><span class="cloud-dot dot-one"></span><span class="cloud-dot dot-two"></span><span class="cloud-dot dot-three"></span></div>
-                <h2>Welcome to Cloudless</h2>
-                <p>Start a new conversation.</p>
+                <h2>Your words, your world.</h2>
+                <p>Choose a conversation or start a new one.<br>Messages and chat history are encrypted before cloud sync.</p>
                 <div class="encryption-note"><span aria-hidden="true">⌑</span> Browser encryption <i aria-hidden="true"></i> Supabase sync</div>
                 <button class="button button-outline empty-cta" id="chat-empty-action" type="button">Start a conversation</button>
               </div>
               <div class="chat-active hidden" id="chat-active">
-                <div class="chat-heading"><div class="avatar" id="chat-avatar" aria-hidden="true">?</div><div class="chat-person"><strong id="chat-name"></strong><span id="chat-id"></span></div><span class="secure-badge"><span aria-hidden="true">⌑</span> Encrypted</span><button class="icon-button chat-info-button" id="chat-info" type="button" aria-label="Contact details" aria-controls="contact-details" aria-expanded="false">···</button></div>
+                  <div class="chat-heading"><div class="avatar" id="chat-avatar" aria-hidden="true">?</div><div class="chat-person"><strong id="chat-name"></strong><span id="chat-id"></span></div><span class="dm-vibe" id="dm-vibe"></span><span class="gc-life" id="gc-life"></span><span class="secure-badge"><span aria-hidden="true">⌑</span> Encrypted</span><button class="icon-button chat-info-button" id="chat-info" type="button" aria-label="Contact details" aria-controls="contact-details" aria-expanded="false">···</button></div>
+                <div class="sos-chat-banner hidden" id="sos-chat-banner" role="status"></div>
                 <div class="messages" id="messages" aria-live="polite"></div>
-                <div class="compose-area"><div class="compose-lock"><span aria-hidden="true">⌑</span> Encrypted in your browser before sending</div><form class="composer" id="message-form"><textarea id="message-input" placeholder="Write a message…" rows="1" maxlength="10000" aria-label="Write a message" disabled></textarea><button class="send-button" type="submit" aria-label="Send message" disabled>↑</button></form><div class="compose-foot"><span id="send-hint">Sign in to load an encrypted cloud profile.</span><span>Enter to send · Shift + Enter for a new line</span></div></div>
+                <div class="compose-area"><div class="compose-lock"><span aria-hidden="true">⌑</span> Encrypted in your browser before sending</div><form class="composer" id="message-form"><button class="dead-drop-trigger" id="dead-drop-trigger" type="button" aria-label="Create a dead drop" title="Create dead drop" disabled>⌑</button><textarea id="message-input" placeholder="Write a message…" rows="1" maxlength="10000" aria-label="Write a message" disabled></textarea><button class="send-button" type="submit" aria-label="Send message" disabled>↑</button></form><div class="compose-foot"><span id="send-hint">Sign in to load an encrypted cloud profile.</span><span>Enter to send · Shift + Enter for a new line</span></div></div>
               </div>
             </section>
             <aside class="contact-details panel hidden" id="contact-details" aria-label="Contact details">
@@ -205,6 +229,18 @@
           </section>
         </section>
 
+        <section class="view" id="research-view" aria-label="Explore Research">
+          <div class="content-header">
+            <div><div class="eyebrow">PUBLIC NOTES</div><h1>Explore research</h1><p class="subtitle">A chronological feed of public, human-written notes.</p></div>
+          </div>
+          <div class="research-tools">
+            <input id="research-search" type="search" placeholder="Search research" aria-label="Search research">
+            <div class="research-tags" id="research-tags" aria-label="Filter by tag"></div>
+          </div>
+          <div class="research-feed" id="research-feed">
+            <div class="empty-research"><strong>No research posts yet.</strong><span>Publish the first note to start the feed.</span><button class="button button-outline" id="research-empty-publish" type="button">Publish research</button></div>
+          </div>
+        </section>
         <section class="view" id="settings-view" aria-label="Settings">
           <div class="content-header"><div><div class="eyebrow">YOUR DEVICE</div><h1>Settings</h1><p class="subtitle">Your identity and storage, under your control.</p></div></div>
           <div class="settings-grid">
@@ -215,12 +251,16 @@
         </section>
         <footer class="main-footer"><span>Cloudless prototype</span><span>Designed for privacy, built for you <b aria-hidden="true">✳</b></span></footer>
       </main>
+      <aside class="cloudless-action-rail" aria-label="Workspace actions">
+        <button class="rail-action" id="publish-research" type="button" title="Publish research" aria-label="Publish research">✍</button>
+        <button class="rail-action" id="open-settings" type="button" title="Settings" aria-label="Settings">⚙</button>
+      </aside>
     </div>
 
     <div class="modal-backdrop hidden" id="modal-backdrop">
       <section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <button class="modal-close icon-button" id="modal-close" type="button" aria-label="Close">×</button>
-                <div class="eyebrow" id="modal-eyebrow">GET STARTED</div>
+        <div class="eyebrow" id="modal-eyebrow">GET STARTED</div>
         <h2 id="modal-title">Sign in to Cloudless.</h2>
         <p class="modal-intro" id="modal-intro">Your Cloudless account keeps encrypted IDs, contacts and chat history in Supabase.</p>
         <div class="modal-body" id="modal-body"></div>
@@ -228,7 +268,16 @@
         <div class="modal-actions" id="modal-actions"></div>
       </section>
     </div>
+    <section class="flare-chat hidden" id="flare-chat" role="dialog" aria-modal="true" aria-labelledby="flare-chat-title">
+      <header class="flare-chat-header">
+        <div><span class="flare-kicker">OPEN FREQUENCY · PRIVATE CHANNEL</span><h2 id="flare-chat-title">Signal-A <span>↔</span> Signal-B</h2><p id="flare-chat-timer" aria-live="off">20:00 remaining</p></div>
+        <button class="icon-button" id="flare-chat-close" type="button" aria-label="Close temporary chat">×</button>
+      </header>
+      <div class="flare-reveal-row"><div><strong id="flare-reveal-status">Both people stay anonymous until you choose otherwise.</strong><span id="flare-peer-profile" class="hidden"></span></div><button class="button button-outline button-small" id="flare-reveal" type="button">Reveal Cloudless ID</button></div>
+      <div class="flare-chat-messages" id="flare-chat-messages" aria-live="polite"></div>
+      <form class="flare-chat-composer" id="flare-chat-form"><textarea id="flare-chat-input" rows="1" maxlength="10000" placeholder="Write a message…" aria-label="Write an anonymous chat message"></textarea><button class="button button-primary" type="submit" aria-label="Send message">↑</button></form>
+      <p class="flare-chat-foot">Encrypted in your browser · This room closes when the timer ends.</p>
+    </section>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </body>
 </html>
-
