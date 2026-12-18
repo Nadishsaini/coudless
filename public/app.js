@@ -4347,7 +4347,6 @@ async function initialize() {
     }
   });
   $("#landing-sign-in").addEventListener("click", () => openEmailSignInModal());
-  $("#landing-sign-in-hero").addEventListener("click", () => openEmailSignInModal());
   document.addEventListener("pointerdown", notePresenceActivity, { passive: true });
   document.addEventListener("keydown", notePresenceActivity);
   $("#message-form").addEventListener("submit", sendMessage);
