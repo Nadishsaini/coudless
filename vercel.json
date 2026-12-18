@@ -4,6 +4,10 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "cleanUrls": true,
+  "rewrites": [
+    { "source": "/app", "destination": "/index.html" },
+    { "source": "/invite/:slug", "destination": "/invite.html?slug=:slug" }
+  ],
   "headers": [
     {
       "source": "/(.*)",
