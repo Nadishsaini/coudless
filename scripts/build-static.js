@@ -4,7 +4,7 @@ const path = require("node:path");
 const root = path.resolve(__dirname, "..");
 const publicDirectory = path.join(root, "public");
 const outputDirectory = path.join(root, "dist");
-const assets = ["index.html", "app.css", "app.js", "supabase-config.js", "dual-rail.css", "dual-rail-shell.js"];
+const assets = ["index.html", "app.css", "app.js", "supabase-config.js"];
 
 async function build() {
   await fs.rm(outputDirectory, { recursive: true, force: true });
