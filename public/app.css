@@ -2387,3 +2387,12 @@ body.workspace-ready #messages-view .panel-heading h2 {
     letter-spacing: .04em;
     text-transform: uppercase;
 }
+
+@media (min-width: 761px) {
+    body.workspace-ready .sidebar {
+          top: 0;
+          height: 100%;
+          min-height: 0;
+          align-self: stretch;
+    }
+}
