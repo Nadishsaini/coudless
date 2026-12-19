@@ -21,6 +21,7 @@ const state = {
   activeContactId: null,
   activeGroupId: null,
   detailsOpen: false,
+  conversationFilter: "all",
   activeView: "messages",
   activeDrawer: null,
   pollTimer: null,
@@ -73,38 +74,13 @@ const $ = (selector) => document.querySelector(selector);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-function applyTheme(theme) {
-  const dark = theme === "dark";
-  document.documentElement.dataset.theme = dark ? "dark" : "light";
-  $('meta[name="theme-color"]').content = dark ? "#050505" : "#ffffff";
-  const toggle = $("#theme-toggle");
-  const label = `Switch to ${dark ? "light" : "dark"} mode`;
-  toggle.setAttribute("aria-label", label);
-  toggle.setAttribute("aria-pressed", String(dark));
-  toggle.title = label;
-  $("#theme-icon").textContent = dark ? "☼" : "◐";
-}
-
-function toggleTheme() {
-  const previous = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-  const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  applyTheme(theme);
-  if (!state.data) return;
-  state.data.settings = { ...state.data.settings, theme, updatedAt: nowIso() };
-  persistData().catch((error) => {
-    state.data.settings = { ...state.data.settings, theme: previous, updatedAt: nowIso() };
-    applyTheme(previous);
-    showToast(`Theme changed, but could not sync the preference: ${error.message}`);
-  });
-}
-
 function emptyData() {
   return {
     users: null,
     contacts: [],
     groups: [],
     messages: [],
-    settings: { theme: "dark", updatedAt: new Date(0).toISOString() }
+    settings: { updatedAt: new Date(0).toISOString() }
   };
 }
 
@@ -465,14 +441,15 @@ function normalizeData(data) {
       };
     })
     : [];
+  const settings = data && data.settings && typeof data.settings === "object"
+    ? Object.fromEntries(Object.entries(data.settings).filter(([key]) => key !== "theme"))
+    : { updatedAt: new Date(0).toISOString() };
   return {
     users,
     contacts,
     groups,
     messages: chronologicalMessages(messages),
-    settings: data && data.settings && typeof data.settings === "object"
-      ? data.settings
-      : { theme: "dark", updatedAt: new Date(0).toISOString() }
+    settings
   };
 }
 
@@ -744,6 +721,7 @@ function updateIdentityUI() {
   $("#sidebar-name").textContent = name || state.cloudProfile && state.cloudProfile.label || "My Cloudless";
   $("#sidebar-id").textContent = deviceId;
   setAvatarElement($("#sidebar-avatar"), name || deviceId, state.data.users.profile.avatarData);
+  setAvatarElement($("#nav-profile-avatar"), name || deviceId, state.data.users.profile.avatarData);
   $("#settings-device-id").textContent = deviceId;
   $("#copy-device-id").disabled = false;
   $("#new-device-id").disabled = false;
@@ -763,7 +741,7 @@ function setComposerEnabled(enabled) {
   const canSend = enabled && !!state.data && !!state.syncKey && hasConversation &&
     state.cloudEnabled && navigator.onLine && !gcDepleted;
   $("#message-input").disabled = !canSend;
-  $("#message-form button").disabled = !canSend;
+  $("#message-form button:not([data-unavailable])").disabled = !canSend;
   $("#dead-drop-trigger").disabled = !canSend;
   $("#send-hint").textContent = !state.data
     ? "Sign in to load an encrypted cloud profile."
@@ -1141,7 +1119,6 @@ async function storeDeviceTrust(rememberDevice, deviceId, syncKey) {
 
 async function finishCloudProfileSetup() {
   document.body.classList.add("workspace-ready");
-  applyTheme(state.data.settings.theme === "light" ? "light" : "dark");
   updateIdentityUI();
   renderAll();
   $("#relay-label").textContent = "Supabase · syncing";
@@ -1307,7 +1284,6 @@ async function receiveCloudVaultUpdate(row) {
   const changed = JSON.stringify(merged) !== JSON.stringify(remote);
   state.data = merged;
   state.cloudProfile.revision = Number(row.revision);
-  applyTheme(state.data.settings.theme === "light" ? "light" : "dark");
   updateIdentityUI();
   renderAll();
   publishPresence().catch((error) => showToast(`Could not update your live status: ${error.message}`));
@@ -1498,7 +1474,10 @@ function reportCloudConnectionError(error) {
 function switchView(view) {
   state.activeView = view;
   document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === view));
+  document.querySelectorAll(".left-rail-button[data-view]").forEach((item) =>
+    item.classList.toggle("active", item.dataset.view === view));
   document.querySelectorAll(".view").forEach((section) => section.classList.toggle("active", section.id === `${view}-view`));
+  if (view !== "messages") document.body.classList.remove("mobile-chat-active");
   $("#page-title").textContent = view[0].toUpperCase() + view.slice(1);
 }
 
@@ -2480,6 +2459,8 @@ function renderConversations() {
   const query = $("#conversation-search").value.trim().toLowerCase();
   const filtered = conversations.filter((entry) => {
     const isGroup = entry.type === "group";
+    if (state.conversationFilter === "groups" && !isGroup) return false;
+    if (state.conversationFilter === "contacts" && isGroup) return false;
     const name = isGroup ? entry.group.name : contactName(entry.contact);
     const deviceIds = isGroup ? entry.group.memberIds : [entry.contact.deviceId];
     const messages = isGroup ? messagesForGroup(entry.id) : messagesFor(entry.id);
@@ -2556,12 +2537,14 @@ function renderChat() {
     ? null
     : conversationContacts().find((item) => item.deviceId === state.activeContactId);
   const active = !!group || !!contact;
+  syncMobileChatView(active);
   $("#chat-empty").classList.toggle("hidden", active);
   $("#chat-active").classList.toggle("hidden", !active);
   $("#contact-details").classList.toggle("hidden", !contact || !state.detailsOpen);
   $("#message-layout").classList.toggle("details-open", !!contact && state.detailsOpen);
   $("#chat-info").setAttribute("aria-expanded", String(!!contact && state.detailsOpen));
-  $("#chat-info").setAttribute("aria-label", group ? "Group details" : "Contact details");
+  $("#chat-info").textContent = group ? "Group Details" : "Open User File";
+  $("#chat-info").setAttribute("aria-label", group ? "Group details" : "Open User File");
   $("#chat-empty-action").textContent = conversationEntries().length
     ? "Open a conversation"
     : "Add a contact";
@@ -2582,10 +2565,19 @@ function renderChat() {
     setAvatarElement($("#chat-avatar"), contactName(contact), publicProfile && publicProfile.avatarData);
     $("#chat-name").textContent = contactName(contact);
     $("#chat-id").textContent = contact.deviceId;
+    const presence = state.presenceById.get(contact.deviceId);
+    const status = $("#chat-status");
+    status.classList.toggle("online", !!presence && presence.activity === "online");
+    status.classList.toggle("idle", !!presence && presence.activity === "idle");
+    status.querySelector("span").textContent = presenceLabel(presence);
+    status.hidden = false;
     setAvatarElement($("#details-avatar"), contactName(contact), publicProfile && publicProfile.avatarData);
     $("#details-name").textContent = contactName(contact);
     $("#details-id").textContent = contact.deviceId;
     $("#details-bio").textContent = publicProfile && publicProfile.bio || "No bio shared.";
+  }
+  if (group) {
+    $("#chat-status").hidden = true;
   }
   const gcLife = $("#gc-life");
   const dmVibe = $("#dm-vibe");
@@ -2623,7 +2615,12 @@ function renderChat() {
     if (date !== previousDate) {
       const divider = document.createElement("div");
       divider.className = "day-divider";
-      divider.textContent = date;
+      const messageDate = new Date(message.timestamp);
+      const today = new Date();
+      const isToday = messageDate.toDateString() === today.toDateString();
+      const isYesterday = messageDate.toDateString() === new Date(today.getTime() - 86400000).toDateString();
+      const dayLabel = isToday ? "Today" : isYesterday ? "Yesterday" : date;
+      divider.textContent = `${dayLabel}, ${formatTime(message.timestamp)}`;
       list.append(divider);
       previousDate = date;
     }
@@ -2672,7 +2669,20 @@ function renderChat() {
         : "· queued";
       meta.append(status);
     }
-    row.append(bubble, meta);
+    if (!mine) {
+      const profile = state.publicProfiles.get(message.senderId);
+      const senderName = group ? displayMemberName(message.senderId) : contactName(contact);
+      const avatar = document.createElement("span");
+      avatar.className = "avatar message-avatar";
+      avatar.setAttribute("aria-hidden", "true");
+      setAvatarElement(avatar, senderName, profile && profile.avatarData);
+      const content = document.createElement("div");
+      content.className = "message-content";
+      content.append(avatar, bubble);
+      row.append(content, meta);
+    } else {
+      row.append(bubble, meta);
+    }
     list.append(row);
   }
   if (conversationChanged || wasAtBottom) {
@@ -2682,6 +2692,13 @@ function renderChat() {
   }
   renderSosChatBanner();
   setComposerEnabled(!!state.data);
+}
+
+function syncMobileChatView(active = !!state.activeContactId || !!state.activeGroupId) {
+  document.body.classList.toggle(
+    "mobile-chat-active",
+    window.matchMedia("(max-width: 767px)").matches && state.activeView === "messages" && active
+  );
 }
 
 function renderContacts() {
@@ -2986,7 +3003,7 @@ function selectConversation(deviceId) {
   state.detailsOpen = false;
   renderConversations();
   renderChat();
-  $("#message-input").focus();
+  if (!window.matchMedia("(max-width: 767px)").matches) $("#message-input").focus();
   if (!state.publicProfiles.has(deviceId)) {
     refreshPublicProfiles([deviceId]).catch((error) =>
       showToast(`Could not load this contact's profile: ${error.message}`));
@@ -3001,7 +3018,7 @@ function selectGroup(groupId) {
   state.detailsOpen = false;
   renderConversations();
   renderChat();
-  $("#message-input").focus();
+  if (!window.matchMedia("(max-width: 767px)").matches) $("#message-input").focus();
   refreshPublicProfiles(group.memberIds.filter((deviceId) => deviceId !== state.data.users.profile.deviceId))
     .catch((error) => showToast(`Could not load group member profiles: ${error.message}`));
 }
@@ -4254,8 +4271,8 @@ async function copyDeviceId() {
 }
 
 function handleClick(event) {
-  if (event.target.closest("#theme-toggle")) toggleTheme();
   if (event.target.closest("#fire-flare")) openFlareModal();
+  if (event.target.closest("#chat-fire-flare")) openFlareModal();
   const nav = event.target.closest("[data-view]");
   if (nav) switchView(nav.dataset.view);
   if (event.target.closest("#connect-vault") || event.target.closest("#settings-connect")) {
@@ -4284,6 +4301,22 @@ function handleClick(event) {
     else if (first) selectConversation(first.id);
     else openAddContactModal();
   }
+  if (event.target.closest("#mobile-chat-back")) {
+    state.activeContactId = null;
+    state.activeGroupId = null;
+    state.detailsOpen = false;
+    document.body.classList.remove("mobile-chat-active");
+    renderConversations();
+    renderChat();
+  }
+  if (event.target.closest("#insert-emoji")) {
+    const input = $("#message-input");
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    input.setRangeText("🙂", start, end, "end");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+  }
   if (event.target.closest("#profile-avatar-select")) $("#profile-avatar-file").click();
   if (event.target.closest("#profile-avatar-clear")) {
     state.pendingAvatarData = "";
@@ -4299,9 +4332,7 @@ function handleClick(event) {
       if (group) openGroupDetailsModal(group);
     } else if (state.activeContactId) {
       const contact = conversationContacts().find((item) => item.deviceId === state.activeContactId);
-      if (contact && window.matchMedia("(max-width: 1200px)").matches) {
-        openContactDetailsModal(contact);
-      } else if (contact) {
+      if (contact) {
         state.detailsOpen = !state.detailsOpen;
         renderChat();
         $("#chat-info").setAttribute("aria-expanded", String(state.detailsOpen));
@@ -4312,23 +4343,9 @@ function handleClick(event) {
   if (event.target.closest("#details-edit-name") && state.activeContactId) {
     openEditContactModal(state.activeContactId);
   }
-  if (event.target.closest("#search-toggle")) {
-    const searchWrap = $("#search-wrap");
-    const searchInput = $("#conversation-search");
-    const opening = searchWrap.classList.contains("hidden");
-    searchWrap.classList.toggle("hidden", !opening);
-    $("#search-toggle").setAttribute("aria-expanded", String(opening));
-    if (opening) {
-      searchInput.focus();
-    } else {
-      searchInput.value = "";
-      renderConversations();
-    }
-  }
 }
 
 async function initialize() {
-  applyTheme("dark");
   state.gcLifeTimer = window.setInterval(() => {
     if (state.activeGroupId) renderChat();
     tickFlareUi();
@@ -4343,7 +4360,19 @@ async function initialize() {
       $("#flare-chat-form").requestSubmit();
     }
   });
-  $("#landing-sign-in").addEventListener("click", () => openEmailSignInModal()); $("#launch-app").addEventListener("click", () => openEmailSignInModal());
+  document.querySelectorAll("[data-conversation-filter]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.conversationFilter = button.dataset.conversationFilter;
+      document.querySelectorAll("[data-conversation-filter]").forEach((filter) => {
+        const selected = filter === button;
+        filter.classList.toggle("active", selected);
+        filter.setAttribute("aria-pressed", String(selected));
+      });
+      renderConversations();
+    });
+  });
+  $("#landing-sign-in").addEventListener("click", () => openEmailSignInModal());
+  $("#launch-app").addEventListener("click", () => openEmailSignInModal());
   document.addEventListener("pointerdown", notePresenceActivity, { passive: true });
   document.addEventListener("keydown", notePresenceActivity);
   $("#message-form").addEventListener("submit", sendMessage);
@@ -4389,11 +4418,10 @@ async function initialize() {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
       switchView("messages");
-      const searchToggle = $("#search-toggle");
-      if (searchToggle) searchToggle.click();
       $("#conversation-search").focus();
     }
   });
+  window.addEventListener("resize", () => syncMobileChatView());
   window.addEventListener("online", () => {
     setComposerEnabled(true);
     if (state.cloudEnabled && state.data) connectCloudTransport().catch(reportCloudConnectionError);
