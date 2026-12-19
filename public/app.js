@@ -4328,9 +4328,6 @@ function handleClick(event) {
 }
 
 async function initialize() {
-  if (window.location.pathname.startsWith("/app")) {
-    document.body.classList.add("app-route");
-  }
   applyTheme("dark");
   state.gcLifeTimer = window.setInterval(() => {
     if (state.activeGroupId) renderChat();
@@ -4346,7 +4343,7 @@ async function initialize() {
       $("#flare-chat-form").requestSubmit();
     }
   });
-  $("#landing-sign-in").addEventListener("click", () => openEmailSignInModal());
+  $("#landing-sign-in").addEventListener("click", () => openEmailSignInModal()); $("#launch-app").addEventListener("click", () => openEmailSignInModal());
   document.addEventListener("pointerdown", notePresenceActivity, { passive: true });
   document.addEventListener("keydown", notePresenceActivity);
   $("#message-form").addEventListener("submit", sendMessage);
