@@ -3484,3 +3484,17 @@ body {
 @media (max-width: 767px) {
   #app-shell > .main-area { grid-column: 1; width: 100%; min-width: 0; }
 }
+
+/* Final workspace layout overrides for the legacy desktop selectors. */
+#app-shell > .left-icon-rail { display: flex !important; }
+@media (min-width: 768px) {
+  #app-shell { grid-template-columns: 58px minmax(0, 1fr) !important; }
+  #app-shell > .main-area { grid-column: 2; width: 100%; min-width: 0; }
+  #messages-view .message-layout { grid-template-columns: 248px minmax(0, 1fr); }
+}
+@media (max-width: 767px) {
+  #app-shell { display: grid; grid-template-columns: minmax(0, 1fr) !important; }
+  #app-shell > .left-icon-rail { display: flex !important; }
+  #app-shell > .main-area { grid-column: 1; width: 100%; min-width: 0; }
+  #messages-view .message-layout { display: block; }
+}
