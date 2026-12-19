@@ -3476,3 +3476,16 @@ body {
     transition: none;
   }
 }
+
+/* Keep the new rail and mobile chat layout above legacy workspace rules. */
+#app-shell > .left-icon-rail { display: flex !important; }
+
+@media (min-width: 768px) {
+  #app-shell { grid-template-columns: 58px minmax(0, 1fr) !important; }
+  #messages-view .message-layout { grid-template-columns: 248px minmax(0, 1fr); }
+}
+
+@media (max-width: 767px) {
+  #app-shell { display: grid; grid-template-columns: minmax(0, 1fr) !important; }
+  #messages-view .message-layout { display: block; }
+}
