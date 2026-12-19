@@ -2348,3 +2348,70 @@ body, :root[data-theme="light"] body {
   #messages-view .contact-details:not(.hidden) { position: absolute; top: 8px; right: 8px; bottom: 8px; width: min(225px, 42%); border: 1px solid var(--line); border-radius: 12px; }
   .relay-indicator { display: none; }
 }
+
+@media (min-width: 761px) {
+  #messages-view .panel-heading h2 { color: var(--text) !important; font-family: Inter, ui-sans-serif, system-ui, sans-serif; font-size: 13px; font-weight: 600; letter-spacing: 0; }
+  #messages-view .chat-empty h2 { color: var(--text); font-family: Inter, ui-sans-serif, system-ui, sans-serif; font-size: 19px; font-weight: 600; letter-spacing: -.35px; }
+  #messages-view .chat-empty p { color: var(--muted); font-size: 12px; }
+  #messages-view .chat-empty .cloud-illustration { border-color: var(--line-strong); background: linear-gradient(145deg, rgb(145 91 206 / 16%), rgb(81 99 180 / 12%)); color: #d3a9f3; }
+  #app-shell .main-footer { display: none !important; }
+}
+
+/* Screenshot layout: inbox, conversation, profile. Keep controls/logic intact. */
+@media (min-width: 761px) {
+  .app-shell { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: minmax(0, 1fr); gap: 0; padding: 0; background: #171a27; }
+  #app-shell > .left-icon-rail, #app-shell > .list-drawer, #app-shell > .sidebar, #app-shell > .cloudless-action-rail { display: none !important; }
+  #app-shell > .main-area { position: relative; grid-column: 1; width: 100%; height: 100dvh; min-height: 0; border: 0; border-radius: 0; background: linear-gradient(145deg, #191d2c, #151824); box-shadow: none; }
+  #app-shell .topbar { position: absolute; z-index: 20; top: 0; right: clamp(225px, 22%, 265px); display: flex; width: auto; min-height: 52px; height: 52px; padding: 0; border: 0; background: transparent; box-shadow: none; pointer-events: none; }
+  #app-shell .breadcrumb, #app-shell .relay-indicator, #app-shell #theme-toggle { display: none !important; }
+  #app-shell .topbar-actions { display: flex; align-items: center; gap: 7px; pointer-events: auto; }
+  #app-shell #fire-flare { min-height: 32px; padding: 0 10px; border: 1px solid rgb(226 91 166 / 30%); border-radius: 8px; background: linear-gradient(110deg, rgb(220 73 135 / 18%), rgb(124 78 205 / 20%)); color: #f0c4e7; font-size: 10px; }
+  #app-shell #connect-vault { min-height: 32px; padding: 0 9px; border-radius: 8px; font-size: 9px; }
+  #app-shell .view.active { display: flex; width: 100%; height: 100%; min-height: 0; flex-direction: column; margin: 0; padding: 0; overflow: hidden; }
+  #messages-view > .content-header, #messages-view > .overview-strip { display: none !important; }
+  #messages-view .message-layout, #messages-view .message-layout.details-open { display: grid; width: 100%; height: 100%; min-height: 0; flex: 1 1 auto; grid-template-columns: minmax(235px, 270px) minmax(0, 1fr); gap: 0; margin: 0; overflow: hidden; border: 0; border-radius: 0; background: #191d2a; }
+  #messages-view .conversation-panel { display: flex; min-width: 0; min-height: 0; flex-direction: column; border: 0; border-right: 1px solid rgb(172 184 218 / 8%); border-radius: 0; background: #171a27; box-shadow: none; }
+  #messages-view .panel-heading { min-height: 52px; padding: 0 15px; border-bottom: 0; }
+  #messages-view .panel-heading h2 { color: #e5e8f4 !important; font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+  #messages-view .search-wrap { padding: 0 12px 10px; }
+  #messages-view .search-wrap input { height: 34px; border: 0; border-radius: 8px; background: #202434; color: #e9ebf5; font-size: 10px; }
+  #messages-view .conversation-list { min-height: 0; padding: 5px 7px; }
+  #messages-view .conversation-item { min-height: 59px; padding: 8px; border: 1px solid transparent; border-radius: 9px; }
+  #messages-view .conversation-item:hover { transform: none; background: rgb(255 255 255 / 4%); }
+  #messages-view .conversation-item.selected { border-color: transparent; background: linear-gradient(105deg, #9d38c5, #743ed1); box-shadow: 0 7px 20px rgb(131 55 189 / 16%); }
+  #messages-view .conversation-item.selected .avatar { border-color: rgb(255 255 255 / 24%); background: rgb(255 255 255 / 13%); color: #fff; }
+  #messages-view .chat-panel { min-width: 0; min-height: 0; border: 0; border-radius: 0; background: #1b1f2e; box-shadow: none; }
+  #messages-view .chat-heading { min-height: 52px; padding: 0 16px; border-bottom: 1px solid rgb(172 184 218 / 8%); background: #1b1f2e; }
+  #messages-view .messages { min-height: 0; gap: 8px; padding: 16px clamp(14px, 3vw, 36px); }
+  #messages-view .message-bubble { padding: 9px 12px; border: 0; border-radius: 11px 11px 11px 4px; background: #303547; color: #f1f2f8; font-size: 11px; line-height: 1.5; }
+  #messages-view .message-row.mine .message-bubble { border-radius: 11px 11px 4px 11px; background: linear-gradient(115deg, #f25470, #dc3e9a 54%, #8f36d0); color: #fff; box-shadow: none; }
+  #messages-view .message-meta { margin: 3px 4px 1px; color: #8d95aa; font-size: 8px; }
+  #messages-view .composer { min-height: 42px; margin: 0 12px 11px; padding: 6px 9px 6px 12px; border: 0; border-radius: 10px; background: #24293a; }
+  #messages-view .composer textarea { color: #f1f2f8; font-size: 11px; }
+  #messages-view .message-layout:has(#contact-details .details-name:not(:empty)), #messages-view .message-layout.details-open { grid-template-columns: minmax(235px, 270px) minmax(0, 1fr) 220px; }
+  #messages-view #contact-details.hidden:has(.details-name:not(:empty)) { display: flex !important; }
+  #messages-view .contact-details:not(.hidden), #messages-view #contact-details.hidden:has(.details-name:not(:empty)) { position: relative; inset: auto; z-index: 1; width: auto; min-width: 0; min-height: 0; align-items: center; padding: 45px 14px 18px; border: 0; border-left: 1px solid rgb(172 184 218 / 8%); border-radius: 0; background: #171a27; box-shadow: none; }
+  #messages-view .contact-details::before { position: absolute; top: 18px; left: 16px; color: #e5e8f4; content: "Profile Info"; font-size: 10px; font-weight: 600; }
+  #messages-view .details-close { display: none; }
+  #messages-view .details-avatar { width: 60px; height: 60px; margin: 7px 0 10px; border: 2px solid rgb(217 133 246 / 44%); background: linear-gradient(135deg, #f25470, #8f36d0); color: white; }
+  #messages-view .details-name { color: #eff0f8; font-size: 12px; }
+  #messages-view .details-id, #messages-view .details-bio, #messages-view .details-note { color: #9da5bb; }
+  #messages-view .main-footer { display: none !important; }
+}
+@media (min-width: 761px) and (max-width: 1050px) {
+  #messages-view .message-layout:has(#contact-details .details-name:not(:empty)), #messages-view .message-layout.details-open { grid-template-columns: minmax(220px, 250px) minmax(0, 1fr); }
+  #messages-view #contact-details.hidden:has(.details-name:not(:empty)) { display: none !important; }
+  #app-shell .topbar { right: 12px; }
+}
+@media (max-width: 760px) {
+  #app-shell > .left-icon-rail, #app-shell > .cloudless-action-rail, #app-shell > .list-drawer, #app-shell > .sidebar { display: none !important; }
+  #app-shell { display: block; height: auto; min-height: 100dvh; padding: 0; overflow: visible; }
+  #app-shell > .main-area { height: auto; min-height: 100dvh; border: 0; border-radius: 0; background: #191d2a; }
+  #app-shell .topbar { position: sticky; z-index: 20; top: 0; right: auto; display: flex; width: 100%; height: 48px; min-height: 48px; justify-content: flex-end; padding: 0 8px; background: #191d2a; }
+  #app-shell .breadcrumb, #app-shell .relay-indicator, #app-shell #theme-toggle { display: none !important; }
+  #messages-view > .content-header, #messages-view > .overview-strip { display: none !important; }
+  #messages-view .message-layout, #messages-view .message-layout.details-open { height: auto; min-height: 0; margin: 0; grid-template-columns: minmax(0, 1fr); gap: 0; border: 0; }
+  #messages-view .conversation-panel { min-height: 200px; max-height: 36dvh; border-right: 0; border-bottom: 1px solid var(--line); }
+  #messages-view .chat-panel { min-height: 58dvh; }
+  #messages-view .contact-details, #messages-view #contact-details.hidden { display: none !important; }
+}
