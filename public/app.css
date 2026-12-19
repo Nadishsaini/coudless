@@ -66,21 +66,7 @@ button, input, textarea { font: inherit; }
 button { color: inherit; }
 button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--red); outline-offset: 3px; }
 ::selection { background: var(--red); color: #fff; }
-.app-shell { display: none; }
-body.app-route { overflow: hidden; }
-body.app-route .auth-landing { display: none; }
-body.app-route .app-shell { display: grid; }
-body.app-route .topbar,
-body.app-route #messages-view .content-header,
-body.app-route #messages-view .overview-strip,
-body.app-route .main-footer { display: none; }
-body.app-route .main-area { height: 100vh; }
-body.app-route .view { height: 100vh; padding: 0; }
-body.app-route #messages-view { padding: 0; }
-body.app-route #messages-view .message-layout { height: 100vh; margin: 0; border-radius: 0; }
-body.app-route .conversation-panel { display: none; }
-body.app-route .message-layout { grid-template-columns: minmax(0, 1fr); }
-body.app-route .panel { border-radius: 0; border-top: 0; border-bottom: 0; }
+body:not(.workspace-ready) #app-shell { display: none !important; } body.workspace-ready #auth-landing { display: none !important; }
 
 .app-shell { height: 100vh; min-height: 0; display: grid; grid-template-columns: 64px minmax(0, 1fr) 64px; overflow: hidden; }
 .sidebar { display: none !important; }
